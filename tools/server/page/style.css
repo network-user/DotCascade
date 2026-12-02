@@ -921,6 +921,30 @@ audio {
   line-height: 1.4;
 }
 
+.talk-log {
+  list-style: none;
+  margin: 0;
+  padding-left: 86px;
+  display: grid;
+  gap: 4px;
+  max-height: 16em;
+  overflow: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.talk-log-text {
+  margin: 0;
+  padding: 12px 20px 4px;
+  overflow: auto;
+  white-space: pre-wrap;
+  max-height: 50vh;
+  font: inherit;
+}
+
+.talk-log-dialog .actions {
+  padding: 12px 20px 16px;
+}
+
 @media (max-width: 520px) {
   .talk-lane {
     grid-template-columns: 52px 1fr;

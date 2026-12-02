@@ -1,57 +1,29 @@
-"""Клиент llama.cpp: короткий ответ без рассуждений, только стандартная библиотека."""
+"""Короткий ответ текстового агента без рассуждений."""
 
 from __future__ import annotations
 
-import json
-import urllib.error
-import urllib.request
+from text_agent import Route, TextAgentError, complete, current_route
 
-BASE_URL = "http://127.0.0.1:8092"
-TIMEOUT_SECONDS = 300
-MAX_TOKENS = 80
-TEMPERATURE = 0.35
 NO_THINK_SUFFIX = " /no_think"
 
 class LlmError(RuntimeError):
-    """llama-server недоступен или вернул неожиданный ответ."""
+    """Текстовая модель недоступна или вернула неожиданный ответ."""
 
-def answer(messages: list[dict[str, str]]) -> str:
+def answer(messages: list[dict[str, str]], route: Route | None = None) -> str:
     """Один ход модели. Возвращает content без блока рассуждения."""
-    payload_messages = [
-        _no_think(message) if message.get("role") == "user" else message
-        for message in messages
-    ]
-    payload = {
-        "model": "local",
-        "messages": payload_messages,
-        "max_tokens": MAX_TOKENS,
-        "temperature": TEMPERATURE,
-        "stream": False,
-    }
-    request = urllib.request.Request(
-        BASE_URL + "/v1/chat/completions",
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        method="POST",
-    )
-    request.add_header("Content-Type", "application/json; charset=utf-8")
+    route = route or current_route()
+    payload_messages = messages
+    if route.provider == "local":
+        payload_messages = [
+            _no_think(message) if message.get("role") == "user" else message
+            for message in messages
+        ]
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            data = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:300]
-        raise LlmError(f"llama-server ответил {exc.code}: {detail}") from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise LlmError(f"llama-server недоступен на {BASE_URL}: {exc}") from exc
-    except ValueError as exc:
-        raise LlmError(f"llama-server вернул не JSON: {exc}") from exc
+        content, finish = complete(payload_messages, route)
+    except TextAgentError as exc:
+        raise LlmError(str(exc)) from exc
 
-    try:
-        choice = data["choices"][0]
-        content = choice["message"].get("content") or ""
-    except (KeyError, IndexError, AttributeError, TypeError) as exc:
-        raise LlmError(f"Неожиданный ответ llama-server: {str(data)[:300]}") from exc
-
-    if choice.get("finish_reason") == "length":
+    if finish == "length":
         content = _drop_unfinished_tail(content)
 
     # В речь идёт только content. Поле reasoning не читается.

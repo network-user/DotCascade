@@ -3,6 +3,10 @@ build*/
 reference/*/out/
 .venv/
 __pycache__/
+persona/text-agent.json
+persona/text-agent.json.tmp
+persona/text-agent.token
+persona/text-agent.token.tmp
 *.gguf
 *.safetensors
 *.wav

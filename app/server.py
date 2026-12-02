@@ -15,15 +15,19 @@ API:
     GET  /api/asr-models -> {"default","models":[{"id","label","hint","group","removable"}]}
     POST /api/asr-models {"label","model","language"?,"head"?} -> список моделей
     POST /api/asr-models/remove {"id"} -> {"removed": id}
-    POST /api/session    {"name","facts","gift","voice"?,"preset"?,"asr"?} -> {"session_id","greeting"?}
+    GET  /api/text-agent -> {"provider","base_url","model","models","extra","token_set"}
+    POST /api/text-agent {"provider"?,"base_url"?,"model"?,"token"?,"extra"?,"refresh"?}
+                         -> те же поля, токен в ответ не входит
+    POST /api/session    {"name","facts","gift","voice"?,"preset"?,"asr"?,"text_model"?}
+                         -> {"session_id","greeting"?}
     POST /api/turn       multipart(session_id + file|text) или json {"session_id","text"}
                          -> {"user_text","answer_text","audio_url"}
     POST /api/turn/stream  тот же вход, ответ ndjson: user, answer, pcm (base64), done
     POST /api/interrupt  {"session_id"} -> {"interrupted": bool}
     GET  /api/audio/{id} -> WAV
 
-Сессии, история и WAV живут только в памяти: на диск ничего не пишется,
-каталог out\\ не заполняется.
+Сессии, история разговора и WAV живут только в памяти.
+Токен текстовой модели лежит отдельно и защищён DPAPI.
 """
 
 from __future__ import annotations
@@ -45,6 +49,7 @@ from asr_catalog import add_asr_model, asr_catalog, default_asr_id, remove_asr_m
 from dialogue import Dialogue
 from llm_client import LlmError, answer
 from presets import PresetError, Presets
+from text_agent import AuthError, TextAgentError, public_settings, resolve_route, save_settings
 from speech_client import (
     SpeechError,
     default_voice_id,
@@ -222,6 +227,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_voices()
         elif path == "/api/asr-models":
             self._handle_asr_models()
+        elif path == "/api/text-agent":
+            self._handle_text_agent()
         elif path.startswith("/api/audio/"):
             self._handle_audio(unquote(path[len("/api/audio/") :]))
         elif not self._serve_upstream():
@@ -237,6 +244,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/interrupt",
             "/api/asr-models",
             "/api/asr-models/remove",
+            "/api/text-agent",
         ):
             self._post_api(path)
         elif not self._serve_upstream():
@@ -262,9 +270,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._handle_asr_add()
             elif path == "/api/asr-models/remove":
                 self._handle_asr_remove()
+            elif path == "/api/text-agent":
+                self._handle_text_agent_save()
             else:
                 self._send_json(404, {"error": f"Неизвестный путь {path}"})
-        except (SpeechError, LlmError) as exc:
+        except AuthError as exc:
+            self._fail(400, str(exc))
+        except (SpeechError, LlmError, TextAgentError) as exc:
             self._fail(502, str(exc))
         except ValueError as exc:  # битый JSON/multipart, слишком большой запрос
             self._fail(400, str(exc))
@@ -301,6 +313,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_asr_models(self) -> None:
         self._send_json(200, {"default": default_asr_id(), "models": asr_catalog()})
+
+    def _handle_text_agent(self) -> None:
+        self._send_json(200, public_settings())
+
+    def _handle_text_agent_save(self) -> None:
+        self._send_json(200, save_settings(self._parse_payload()))
 
     def _handle_asr_add(self) -> None:
         data = self._parse_payload()
@@ -354,6 +372,10 @@ class Handler(BaseHTTPRequestHandler):
         preset = _preset(data.get("preset"))
         voice = _voice_id(data.get("voice") or preset["voice"])
         asr = _asr_id(data.get("asr"))
+        route = resolve_route(_clean(data.get("text_model")) or None)
+        system = preset["system"]
+        if route.extra:
+            system = system.rstrip() + "\n" + route.extra
         session_id = uuid.uuid4().hex
         greeting = None
         if data.get("prepare_greeting") is True:
@@ -369,13 +391,14 @@ class Handler(BaseHTTPRequestHandler):
             greeting = {"text": greeting_text, "rate": rate, "audio": base64.b64encode(pcm).decode("ascii")}
         with STATE_LOCK:
             SESSIONS[session_id] = {
-                "dialogue": Dialogue(preset["system"], name, facts, gift),
+                "dialogue": Dialogue(system, name, facts, gift),
                 "pending": greeting["text"] if greeting else None,
                 "name": name,
                 "facts": facts,
                 "gift": gift,
                 "voice": voice,
                 "asr": asr,
+                "text": route,
                 "instructions": preset["instructions"],
                 "gen": 0,
                 "heard": False,
@@ -444,7 +467,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             dialogue.add_user(user_text)
-            answer_text = _calm_if_scared(user_text, session.get("name") or "") or answer(dialogue.messages())
+            answer_text = _calm_if_scared(user_text, session.get("name") or "") or answer(
+                dialogue.messages(), session.get("text")
+            )
             speech_wav = synthesize(answer_text, session.get("voice"), session.get("instructions"))
             audio_id = _store_audio(speech_wav)
 
@@ -492,7 +517,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
             dialogue.add_user(user_text)
             try:
-                answer_text = _calm_if_scared(user_text, session.get("name") or "") or answer(dialogue.messages())
+                answer_text = _calm_if_scared(user_text, session.get("name") or "") or answer(
+                    dialogue.messages(), session.get("text")
+                )
             except LlmError:
                 dialogue.pop_last()
                 raise

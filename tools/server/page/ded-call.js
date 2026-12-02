@@ -75,15 +75,23 @@ export class DedCall {
   #silenceSince = 0;
   #loudSince = 0;
   #mic = { stream: null, ctx: null, source: null, processor: null, sink: null, sampleRate: 16000 };
+  #t0 = 0;
+  #lines = [];
+  #childName = '';
+  #textModelLabel = '';
+  #childAt = 0;
+  #onLine;
 
   /**
    * `view` is the talk stage: heard() is the child, said() is Ded. `onStatus(text)` follows the call.
    * `onFail(error)` is a microphone refusal or a failed turn, not an unrecognized phrase and not an abort.
+   * `onLine(line)` receives each transcript line as it is spoken.
    */
-  constructor(view, onStatus, onFail) {
+  constructor(view, onStatus, onFail, onLine) {
     this.#view = view;
     this.#onStatus = onStatus;
     this.#onFail = onFail;
+    this.#onLine = onLine;
   }
 
   /** Whether a call is up, from the moment start begins until stop. */
@@ -91,10 +99,25 @@ export class DedCall {
     return this.#running;
   }
 
+  /** Lines of this call, in order, for the transcript shown when the call ends. */
+  transcript() {
+    return {
+      speaker: this.#speaker,
+      child: this.#childName,
+      model: this.#textModelLabel,
+      lines: this.#lines.map((line) => ({ t: line.t, role: line.role, text: line.text })),
+    };
+  }
+
   /** Opens a session, plays its greeting once, then listens. Phrases go to /api/turn/stream. */
-  async start({ name, facts, gift, voice, preset, speaker, asr }) {
+  async start({ name, facts, gift, voice, preset, speaker, asr, textModel, textModelLabel }) {
     if (this.#running) return;
     this.#speaker = speaker || 'Дед Мороз';
+    this.#childName = name || 'Ребёнок';
+    this.#textModelLabel = textModelLabel || textModel || 'Локальная';
+    this.#t0 = performance.now();
+    this.#lines = [];
+    this.#childAt = 0;
     const gen = ++this.#callGen;
     this.#running = true;
     this.#life = new AbortController();
@@ -102,7 +125,10 @@ export class DedCall {
     try {
       this.#ensurePlay();
       const micPromise = this.#startMic(gen);
-      const sessionPromise = this.#openSession({ name, facts, gift, voice, preset, asr }, this.#life.signal);
+      const sessionPromise = this.#openSession(
+        { name, facts, gift, voice, preset, asr, textModel },
+        this.#life.signal,
+      );
       const [micR, sessionR] = await Promise.allSettled([micPromise, sessionPromise]);
       if (!this.#owns(gen)) return;
       if (micR.status === 'rejected' || sessionR.status === 'rejected' || micR.value !== true) {
@@ -137,6 +163,20 @@ export class DedCall {
     return gen === this.#callGen && this.#running;
   }
 
+  /** One spoken line. `at` is performance.now() from the start of this call. */
+  #note(role, text, at) {
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    const total = Math.max(0, Math.round((at - this.#t0) / 1000));
+    const line = {
+      t: `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`,
+      role,
+      text: clean,
+    };
+    this.#lines.push(line);
+    this.#onLine?.(line);
+  }
+
   async #openSession(fields, signal) {
     const res = await fetch('/api/session', {
       method: 'POST',
@@ -148,6 +188,7 @@ export class DedCall {
         voice: fields.voice,
         preset: fields.preset || 'ded-moroz',
         asr: fields.asr || '',
+        text_model: fields.textModel || '',
         prepare_greeting: true,
       }),
       signal,
@@ -334,6 +375,7 @@ export class DedCall {
       return;
     }
     this.#mode = 'think';
+    this.#childAt = performance.now();
     void this.#sendTurn(wavBlob(chunks, rate));
   }
 
@@ -432,6 +474,7 @@ export class DedCall {
     this.#loudSince = 0;
     this.#streamDone = true;
     this.#onStatus(`${this.#speaker} говорит`);
+    this.#note(this.#speaker, greeting.text || '', performance.now());
     this.#enqueuePcm(greeting.audio, greeting.rate, greeting.text || '');
     await this.#waitSpeak(gen);
   }
@@ -458,14 +501,20 @@ export class DedCall {
     this.#turnAbort = ctrl;
     let gotAudio = false;
     let caption = null;
+    let loggedAnswer = false;
     try {
       const res = await fetch('/api/turn/stream', { method: 'POST', body: form, signal: ctrl.signal });
       if (gen !== this.#turnGen || !this.#sessionId) return;
       if (!res.ok) throw await readError(res);
       await this.#readNdjson(res, gen, (ev) => {
         if (gen !== this.#turnGen || !this.#sessionId) return;
+        if (ev.type === 'user') this.#note(this.#childName, ev.text || '', this.#childAt || performance.now());
         if (ev.type === 'answer') caption = ev.text || '';
         if (ev.type === 'pcm') {
+          if (!loggedAnswer && caption) {
+            this.#note(this.#speaker, caption, performance.now());
+            loggedAnswer = true;
+          }
           const text = caption === null ? '' : caption;
           if (!this.#enqueuePcm(ev.audio, ev.rate, text)) return;
           if (caption !== null) caption = null;
@@ -477,7 +526,10 @@ export class DedCall {
           }
         }
         if (ev.type === 'error') throw new Error(ev.error || 'Сбой хода');
-        if (ev.type === 'done') this.#streamDone = true;
+        if (ev.type === 'done') {
+          if (!loggedAnswer && caption) this.#note(this.#speaker, caption, performance.now());
+          this.#streamDone = true;
+        }
       });
       this.#streamDone = true;
     } catch (err) {

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 
-REPLICA_LIMIT = 16  # восемь коротких обменов в контексте модели
+REPLICA_LIMIT = 24  # двенадцать коротких обменов в контексте модели
 
 class Dialogue:
     """Системный текст выбранного пресета плюс последние реплики диалога."""

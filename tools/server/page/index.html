@@ -163,18 +163,25 @@
               </div>
               <p class="hint field-note">Имя, что любит и какой подарок нужны. Без них звонок не начнётся.</p>
               <div class="field wide">
-                <label for="ded-voice">Голос</label>
-                <select id="ded-voice" aria-describedby="ded-voice-hint">
-                  <option value="">Загрузка голосов…</option>
-                </select>
-                <p class="hint" id="ded-voice-hint">Silero считает процессор. Qwen — те же голоса, что во вкладке «Сказать», на видеокарте.</p>
-              </div>
-              <div class="field wide">
                 <label for="ded-asr">Распознавание</label>
                 <select id="ded-asr" aria-describedby="ded-asr-hint">
                   <option value="">Загрузка списка…</option>
                 </select>
                 <p class="hint" id="ded-asr-hint">Это слух звонка. Модели speech.cpp выбираются на вкладке «Разобрать».</p>
+              </div>
+              <div class="field wide">
+                <label for="ded-text-model">Текстовая модель</label>
+                <select id="ded-text-model" aria-describedby="ded-text-model-hint">
+                  <option value="local">Локальная</option>
+                </select>
+                <p class="hint" id="ded-text-model-hint">Она читает распознанную фразу и историю разговора, затем отдаёт текст голосу.</p>
+              </div>
+              <div class="field wide">
+                <label for="ded-voice">Голос</label>
+                <select id="ded-voice" aria-describedby="ded-voice-hint">
+                  <option value="">Загрузка голосов…</option>
+                </select>
+                <p class="hint" id="ded-voice-hint">Silero считает процессор. Qwen — те же голоса, что во вкладке «Сказать», на видеокарте.</p>
               </div>
             </div>
             <details class="more" id="ded-asr-custom">
@@ -196,6 +203,38 @@
               </div>
               <p class="hint">Официальное имя GigaAM или свой .ckpt после дообучения. ssl, emo и vad текст не пишут.</p>
               <p class="error" id="ded-asr-error" role="alert" hidden></p>
+            </details>
+            <details class="more" id="talk-text-agent">
+              <summary>Подключение текстовой модели</summary>
+              <div class="fields">
+                <div class="field">
+                  <label for="ded-text-provider">Сервис</label>
+                  <select id="ded-text-provider">
+                    <option value="local">Локальная llama.cpp</option>
+                    <option value="deepseek">DeepSeek</option>
+                    <option value="custom">Свой адрес</option>
+                  </select>
+                </div>
+                <div class="field wide">
+                  <label for="ded-text-base">Адрес API</label>
+                  <input id="ded-text-base" spellcheck="false" autocomplete="off" value="http://127.0.0.1:8092/v1">
+                </div>
+                <div class="field wide" id="ded-text-token-field" hidden>
+                  <label for="ded-text-token">Токен</label>
+                  <input id="ded-text-token" type="password" autocomplete="new-password" spellcheck="false">
+                </div>
+                <div class="field wide">
+                  <label for="ded-text-extra">Дополнение к правилам</label>
+                  <textarea id="ded-text-extra" maxlength="1000" rows="3"></textarea>
+                  <p class="hint">Эти слова видит только текстовая модель. В голос сами они не идут.</p>
+                </div>
+              </div>
+              <div class="actions">
+                <button type="button" id="ded-text-save">Сохранить и загрузить модели</button>
+                <button type="button" id="ded-text-clear" hidden>Забыть токен</button>
+              </div>
+              <p class="hint">Каскад: распознавание, затем эта модель с историей разговора, затем голос. Для звонка лучше обычная chat-модель, не reasoner.</p>
+              <p class="error" id="ded-text-error" role="alert" hidden></p>
             </details>
           </div>
           <div id="talk-haru" hidden>
@@ -237,6 +276,7 @@
           <div class="talk-band"><canvas aria-hidden="true"></canvas></div>
         </div>
         <div class="talk-text" aria-live="polite"></div>
+        <ol id="talk-log-live" class="talk-log" hidden></ol>
       </div>
       <div class="actions">
         <button type="button" class="primary" id="talk-start">Начать разговор</button>
@@ -244,6 +284,20 @@
         <p class="status" id="talk-status" role="status"></p>
       </div>
       <p class="error" id="talk-error" role="alert" hidden></p>
+      <dialog id="talk-log" class="picker-dialog talk-log-dialog">
+        <div class="dialog-head">
+          <h3>Расшифровка разговора</h3>
+          <button type="button" class="icon-button dialog-close" id="talk-log-close" aria-label="Закрыть">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
+        </div>
+        <pre id="talk-log-text" class="talk-log-text"></pre>
+        <div class="actions">
+          <button type="button" id="talk-log-copy">Копировать</button>
+          <button type="button" id="talk-log-download">Скачать</button>
+          <button type="button" id="talk-log-dismiss">Закрыть</button>
+        </div>
+      </dialog>
     </section>
   </main>
 

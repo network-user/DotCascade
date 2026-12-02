@@ -15,6 +15,15 @@ const $ = (id) => document.getElementById(id);
 /** How often the microphone of a Haru call is sent. */
 const TICK_MS = 100;
 const MODE_KEY = 'dotcascade talk mode';
+const TEXT_BASES = {
+  local: 'http://127.0.0.1:8092/v1',
+  deepseek: 'https://api.deepseek.com/v1',
+};
+const TEXT_NAMES = {
+  local: 'Локальная llama.cpp',
+  deepseek: 'DeepSeek',
+  custom: 'Свой адрес',
+};
 const CASCADE_HINT = 'Фраза уходит в распознавание, текстовая модель отвечает, голос её произносит. Haru не нужна.';
 const HARU_HINT = 'Одна модель слушает и говорит сама. Её надо загрузить выше, и нужны наушники. На слабой машине оставьте каскад.';
 
@@ -75,11 +84,18 @@ export class TalkPanel {
   #closing = false;
   #presets = [];
   #recognitionName = '';
+  #fillingText = false;
+  #customTextBase = '';
 
   /** `busy(running)` follows the start and the end of each conversation, which the panel's tab shows. */
   constructor(busy) {
     this.#busy = busy;
-    this.#ded = new DedCall(this.#view, (text) => this.#status(text), (error) => this.#fail(error));
+    this.#ded = new DedCall(
+      this.#view,
+      (text) => this.#status(text),
+      (error) => this.#fail(error),
+      (line) => this.#appendTalkLine(line),
+    );
     $('talk-mode').value = storedMode();
     $('talk-mode').addEventListener('change', () => {
       storeMode(this.#mode());
@@ -91,6 +107,7 @@ export class TalkPanel {
       if (this.#inCall()) this.#hangUp();
       else this.#start();
     });
+    $('talk-form').addEventListener('submit', (event) => event.preventDefault());
     $('talk-voice-form').addEventListener('submit', (event) => {
       event.preventDefault();
       this.#addVoice();
@@ -103,6 +120,17 @@ export class TalkPanel {
       $(id).addEventListener('input', () => this.#clearField(id));
     }
     $('ded-preset').addEventListener('change', () => this.#applyPreset());
+    $('ded-text-provider').addEventListener('change', () => this.#applyTextProvider());
+    $('ded-text-model').addEventListener('change', () => void this.#chooseTextModel());
+    $('ded-text-save').addEventListener('click', () => void this.#saveTextAgent());
+    $('ded-text-clear').addEventListener('click', () => void this.#clearTextToken());
+    $('ded-text-base').addEventListener('input', () => {
+      if ($('ded-text-provider').value === 'custom') this.#customTextBase = $('ded-text-base').value;
+    });
+    $('talk-log-copy').addEventListener('click', () => void this.#copyTranscript());
+    $('talk-log-download').addEventListener('click', () => this.#downloadTranscript());
+    $('talk-log-close').addEventListener('click', () => $('talk-log').close());
+    $('talk-log-dismiss').addEventListener('click', () => $('talk-log').close());
     void this.#loadCallSetup();
     this.#ready();
   }
@@ -189,6 +217,7 @@ export class TalkPanel {
     await this.#loadVoices();
     await this.#loadAsrModels();
     await this.#loadPresets();
+    await this.#loadTextAgent();
     this.#applyPreset();
   }
 
@@ -406,7 +435,9 @@ export class TalkPanel {
     const gift = $('ded-gift').value.trim();
     const preset = this.#selectedPreset();
     const speaker = preset?.speaker || 'Дед Мороз';
+    const textModel = $('ded-text-model');
     $('talk-stage').hidden = false;
+    this.#clearTalkLog();
     this.#view.start(speaker);
     this.#busy(true);
     const pending = this.#ded.start({
@@ -417,12 +448,15 @@ export class TalkPanel {
       preset: preset?.id || 'ded-moroz',
       speaker,
       asr: $('ded-asr')?.value || '',
+      textModel: textModel.value,
+      textModelLabel: textModel.selectedOptions[0]?.textContent || textModel.value,
     });
     this.#ready();
     try {
       await pending;
     } catch {
-      // DedCall already reported this through onFail.
+      // DedCall already reported this through onFail. A greeting already spoken still has a transcript.
+      this.#showTranscript(this.#ded.transcript());
     }
     if (!this.#ded.running) {
       this.#view.stop();
@@ -529,11 +563,13 @@ export class TalkPanel {
       return;
     }
     await this.#ded.stop();
+    const call = this.#ded.transcript();
     this.#view.stop();
     this.#status('');
     this.#busy(false);
     $('talk-error').hidden = true;
     this.#ready();
+    this.#showTranscript(call);
   }
 
   /** Ends a call that is starting or going on, without waiting for the server. */
@@ -584,5 +620,192 @@ export class TalkPanel {
     } finally {
       $('talk-voice-add').disabled = false;
     }
+  }
+
+  async #loadTextAgent() {
+    try {
+      const res = await fetch('/api/text-agent');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      this.#fillTextAgent(data);
+    } catch (e) {
+      this.#textError(e.message || 'Не удалось загрузить текстовую модель');
+    }
+  }
+
+  #fillTextAgent(data) {
+    this.#fillingText = true;
+    const provider = data.provider === 'deepseek' || data.provider === 'custom' ? data.provider : 'local';
+    $('ded-text-provider').value = provider;
+    if (provider === 'custom') this.#customTextBase = data.base_url || '';
+    $('ded-text-extra').value = data.extra || '';
+    this.#applyTextProvider(data.base_url || '');
+    this.#fillTextModels(data.models || [], data.model);
+    $('ded-text-token').value = '';
+    $('ded-text-token').placeholder = data.token_set ? 'Токен сохранён. Новый заменит его.' : '';
+    $('ded-text-clear').hidden = !data.token_set || provider === 'local';
+    this.#fillingText = false;
+    this.#showTextHint();
+  }
+
+  /** Fixed addresses for llama.cpp and DeepSeek. A custom address stays editable. */
+  #applyTextProvider(savedBase) {
+    const provider = $('ded-text-provider').value === 'deepseek' || $('ded-text-provider').value === 'custom'
+      ? $('ded-text-provider').value
+      : 'local';
+    const base = $('ded-text-base');
+    base.readOnly = provider !== 'custom';
+    if (provider === 'local') base.value = TEXT_BASES.local;
+    else if (provider === 'deepseek') base.value = TEXT_BASES.deepseek;
+    else base.value = typeof savedBase === 'string' && savedBase ? savedBase : (this.#customTextBase || '');
+    $('ded-text-token-field').hidden = provider === 'local';
+    if (provider === 'local') $('ded-text-clear').hidden = true;
+  }
+
+  #fillTextModels(models, selected) {
+    const select = $('ded-text-model');
+    const keep = selected || select.value;
+    select.replaceChildren();
+    const list = models.length ? models : [{ id: 'local', label: 'Локальная' }];
+    for (const model of list) {
+      const option = document.createElement('option');
+      option.value = model.id;
+      option.textContent = model.label || model.id;
+      select.append(option);
+    }
+    if ([...select.options].some((option) => option.value === keep)) select.value = keep;
+  }
+
+  #showTextHint() {
+    const provider = $('ded-text-provider').value;
+    const model = $('ded-text-model').selectedOptions[0]?.textContent || '';
+    $('ded-text-model-hint').textContent =
+      `${TEXT_NAMES[provider] || 'Текстовая модель'}: ${model}. Она читает фразу и историю, затем отдаёт текст голосу.`;
+  }
+
+  async #chooseTextModel() {
+    if (this.#fillingText) return;
+    this.#showTextHint();
+    this.#textError('');
+    try {
+      const res = await fetch('/api/text-agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: $('ded-text-model').value }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    } catch (e) {
+      this.#textError(e.message || 'Не удалось выбрать модель');
+    }
+  }
+
+  async #saveTextAgent() {
+    this.#textError('');
+    const body = {
+      provider: $('ded-text-provider').value,
+      base_url: $('ded-text-base').value,
+      model: $('ded-text-model').value,
+      extra: $('ded-text-extra').value,
+      refresh: true,
+    };
+    const token = $('ded-text-token').value.trim();
+    if (token) body.token = token;
+    $('ded-text-save').disabled = true;
+    try {
+      const res = await fetch('/api/text-agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      this.#fillTextAgent(data);
+    } catch (e) {
+      this.#textError(e.message || 'Не удалось сохранить подключение');
+    } finally {
+      $('ded-text-save').disabled = false;
+    }
+  }
+
+  async #clearTextToken() {
+    this.#textError('');
+    try {
+      const res = await fetch('/api/text-agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: '', refresh: false }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      this.#fillTextAgent(data);
+    } catch (e) {
+      this.#textError(e.message || 'Не удалось забыть токен');
+    }
+  }
+
+  #textError(message) {
+    const error = $('ded-text-error');
+    error.textContent = message || '';
+    error.hidden = !message;
+  }
+
+  #clearTalkLog() {
+    const list = $('talk-log-live');
+    list.replaceChildren();
+    list.hidden = true;
+  }
+
+  #appendTalkLine(line) {
+    const item = document.createElement('li');
+    item.textContent = `[${line.t}] ${line.role}: ${line.text}`;
+    const list = $('talk-log-live');
+    list.hidden = false;
+    list.append(item);
+    list.scrollTop = list.scrollHeight;
+  }
+
+  #transcriptText(call) {
+    const lines = (call?.lines || []).map((line) => `[${line.t}] ${line.role}: ${line.text}`);
+    return [
+      `Разговор: ${call?.speaker || 'Дед Мороз'}`,
+      `Ребёнок: ${call?.child || ''}`,
+      `Текстовая модель: ${call?.model || ''}`,
+      '',
+      ...lines,
+    ].join('\n');
+  }
+
+  #showTranscript(call) {
+    if (!call?.lines?.length) return;
+    $('talk-log-text').textContent = this.#transcriptText(call);
+    const dialog = $('talk-log');
+    if (!dialog.open) dialog.showModal();
+  }
+
+  async #copyTranscript() {
+    const text = $('talk-log-text').textContent || '';
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const area = document.createElement('textarea');
+      area.value = text;
+      $('talk-log').append(area);
+      area.select();
+      document.execCommand('copy');
+      area.remove();
+    }
+  }
+
+  #downloadTranscript() {
+    const text = $('talk-log-text').textContent || '';
+    const now = new Date();
+    const pad = (value) => String(value).padStart(2, '0');
+    const name = `razgovor-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.txt`;
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+    link.download = name;
+    link.click();
+    URL.revokeObjectURL(link.href);
   }
 }
