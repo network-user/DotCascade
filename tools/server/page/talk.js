@@ -1,15 +1,24 @@
-// The talk panel. The dialogue model's options stay on the form, and the call itself is Ded Moroz: name, facts, gift and
-// voice start DedCall, which listens and speaks on the talk stage (talk-view.js, ded-call.js).
+// The talk panel. The mode chooses the call. Cascade runs Ded Moroz through recognition, a text model and a voice
+// (ded-call.js). Haru is the dialogue model on /v1/dialogue: one weight listens and speaks, and this machine may not
+// keep up with its frames.
 
 import * as api from './api.js';
+import { Recorder } from './audio.js';
 import { AudioInput } from './audio-input.js';
 import { DedCall } from './ded-call.js';
+import { Dialogue } from './dialogue.js';
 import { OptionForm, withServerDefaults } from './options.js';
 import { TalkView } from './talk-view.js';
 
 const $ = (id) => document.getElementById(id);
 
-/** Карточка, с которой разговор открывается, пока взрослый не заполнил свои поля и не правил опции. */
+/** How often the microphone of a Haru call is sent. */
+const TICK_MS = 100;
+const MODE_KEY = 'dotcascade talk mode';
+const CASCADE_HINT = 'Фраза уходит в распознавание, текстовая модель отвечает, голос её произносит. Haru не нужна.';
+const HARU_HINT = 'Одна модель слушает и говорит сама. Её надо загрузить выше, и нужны наушники. На слабой машине оставьте каскад.';
+
+/** Карточка, с которой прямой разговор открывается, пока взрослый не заполнил поля Haru. */
 const OPENING_CARD = {
   name: 'Дед Мороз',
   language: 'ru',
@@ -21,6 +30,34 @@ const OPENING_CARD = {
     'Если ребёнок хочет закончить, тепло прощаешься.',
 };
 
+function storedMode() {
+  try {
+    return localStorage.getItem(MODE_KEY) === 'haru' ? 'haru' : 'cascade';
+  } catch {
+    return 'cascade';
+  }
+}
+
+function storeMode(mode) {
+  try {
+    localStorage.setItem(MODE_KEY, mode);
+  } catch {
+    // The choice still stands for this visit when the browser keeps storage closed.
+  }
+}
+
+/** A Haru failure in the words of this page. Cascade errors already arrive in Russian. */
+function haruMessage(e) {
+  if (e?.name === 'NotAllowedError') return 'Браузер не пустил к микрофону.';
+  const message = e?.message || '';
+  if (message.includes('refused the conversation')) return 'Haru не загружена или уже занята другим разговором.';
+  if (message.includes('fallen') && message.includes('behind')) {
+    return 'Haru не успевает за микрофоном на этой машине. Для звонка оставьте режим «Каскад».';
+  }
+  if (message.includes('closed the conversation')) return 'Сервер закрыл разговор Haru.';
+  return message;
+}
+
 export class TalkPanel {
   #held = null;
   #options = null;
@@ -29,15 +66,28 @@ export class TalkPanel {
   #voice = new AudioInput($('talk-voice-audio'));
   #ded;
   #busy;
+  #haru = null;
+  /** The Dialogue whose microphone is not open yet. */
+  #starting = null;
+  #recorder = null;
+  #ticking = 0;
+  #haruGen = 0;
+  /** A Haru hang-up still waiting for the server, so a second click does not start another call. */
+  #closing = false;
 
   /** `busy(running)` follows the start and the end of each conversation, which the panel's tab shows. */
   constructor(busy) {
     this.#busy = busy;
     this.#ded = new DedCall(this.#view, (text) => this.#status(text), (error) => this.#fail(error));
+    $('talk-mode').value = storedMode();
+    $('talk-mode').addEventListener('change', () => {
+      storeMode(this.#mode());
+      this.#ready();
+    });
     $('talk-start').addEventListener('click', (event) => {
       // The second click of a double-click would hang up a call that just started, or start one that just ended.
       if (event.detail > 1) return;
-      if (this.#ded.running) this.#hangUp();
+      if (this.#inCall()) this.#hangUp();
       else this.#start();
     });
     $('talk-voice-form').addEventListener('submit', (event) => {
@@ -49,14 +99,32 @@ export class TalkPanel {
     this.#ready();
   }
 
+  /** Whether a call is up or its microphone is still opening. */
+  #inCall() {
+    return this.#ded.running || this.#haru !== null || this.#starting !== null || this.#closing;
+  }
+
+  /** The mode chosen before the call. A call keeps the mode it started with, because the setup is hidden. */
+  #mode() {
+    return $('talk-mode').value === 'haru' ? 'haru' : 'cascade';
+  }
+
+  /** Shows the fields of the chosen mode. Haru's voice maker stays hidden until that model can take a recording. */
+  #applyMode() {
+    const haru = this.#mode() === 'haru';
+    $('talk-cascade').hidden = haru;
+    $('talk-haru').hidden = !haru;
+    $('talk-mode-hint').textContent = haru ? HARU_HINT : CASCADE_HINT;
+    $('talk-voice-maker').hidden = !haru || !this.#held?.model.voice_recordings;
+  }
+
   /** Shows the dialogue model held, `held` of GET /speech/models, or that there is none; a call going on ends. */
   show(held) {
     // A refresh of the model list must not hang up a call that is already going.
-    if (this.#ded.running) return;
+    if (this.#inCall()) return;
     this.#end();
     this.#held = held;
     $('talk-form').hidden = false;
-    $('talk-voice-maker').hidden = !held?.model.voice_recordings;
     if (held) {
       const kept = this.#options?.values() ?? {};
       this.#options = new OptionForm(withServerDefaults(held), $('talk-options'), $('talk-more'));
@@ -73,15 +141,17 @@ export class TalkPanel {
   }
 
   #ready() {
-    const talking = this.#ded.running;
+    const talking = this.#inCall();
+    const haru = this.#mode() === 'haru';
     const button = $('talk-start');
     button.textContent = talking ? 'Положить трубку' : 'Начать разговор';
     button.classList.toggle('primary', !talking);
     button.classList.toggle('stop', talking);
-    button.disabled = false;
-    button.title = '';
+    button.disabled = !talking && haru && !this.#held;
+    button.title = button.disabled ? 'Сначала загрузите Haru' : '';
     $('talk-setup').hidden = talking;
     $('talk-dot').hidden = !talking;
+    if (!talking) this.#applyMode();
   }
 
   #status(text) {
@@ -90,10 +160,13 @@ export class TalkPanel {
 
   /** Shows a failure next to its cause: an option's field, or below the conversation. */
   #fail(e) {
-    if (!this.#ded.running) $('talk-setup').hidden = false;
+    if (!this.#inCall()) $('talk-setup').hidden = false;
+    const message = this.#mode() === 'haru'
+      ? haruMessage(e)
+      : (e.name === 'NotAllowedError' ? 'Браузер не пустил к микрофону.' : e.message);
     const field = e.param?.split('.').pop();
     if (!(field && this.#options?.showError(field, e.message))) {
-      $('talk-error').textContent = e.name === 'NotAllowedError' ? 'Браузер не пустил к микрофону.' : e.message;
+      $('talk-error').textContent = message;
       $('talk-error').hidden = false;
     }
   }
@@ -125,6 +198,10 @@ export class TalkPanel {
   }
 
   async #start() {
+    if (this.#mode() === 'haru') {
+      await this.#startHaru();
+      return;
+    }
     const name = $('ded-name').value.trim();
     const facts = $('ded-facts').value.trim();
     const gift = $('ded-gift').value.trim();
@@ -152,8 +229,102 @@ export class TalkPanel {
     this.#ready();
   }
 
+  /** Opens /v1/dialogue and feeds it the microphone at the rate the model reports. */
+  async #startHaru() {
+    if (this.#inCall() || !this.#held) return;
+    const gen = ++this.#haruGen;
+    $('talk-error').hidden = true;
+    this.#options?.clearErrors();
+    const dialogue = new Dialogue(
+      (samples, rate, time, text) => this.#view.said(samples, rate, time, text),
+      (e) => {
+        if (this.#haru !== dialogue && this.#starting !== dialogue) return;
+        void this.#stopHaru(false);
+        this.#fail(e);
+      },
+    );
+    this.#starting = dialogue;
+    $('talk-stage').hidden = false;
+    this.#view.start(this.#held.model.name);
+    this.#busy(true);
+    this.#status('Соединяюсь с Haru');
+    this.#ready();
+    let recorder = null;
+    try {
+      const rate = await dialogue.open(this.#options?.values() ?? {});
+      if (this.#haruGen !== gen) {
+        dialogue.abort();
+        return;
+      }
+      recorder = new Recorder(rate);
+      await recorder.start();
+      if (this.#haruGen !== gen) {
+        dialogue.abort();
+        await recorder.stop();
+        return;
+      }
+      this.#starting = null;
+      this.#haru = dialogue;
+      this.#recorder = recorder;
+      this.#status('Слушает и говорит');
+      this.#ready();
+      const tick = () => {
+        const samples = recorder.take();
+        if (!samples.length) return;
+        this.#view.heard(samples, recorder.rate, TalkView.now());
+        dialogue.push(samples);
+      };
+      tick();
+      this.#ticking = setInterval(tick, TICK_MS);
+    } catch (e) {
+      if (this.#haruGen !== gen) return;
+      await this.#stopHaru(false);
+      if (e?.name !== 'AbortError') this.#fail(e);
+    }
+  }
+
+  /**
+   * Drops the Haru call. `graceful` asks the server to answer what was already sent. The generation moves first, so an
+   * open() still settling does not attach its microphone afterwards.
+   */
+  async #stopHaru(graceful) {
+    if (this.#closing) return;
+    this.#closing = true;
+    this.#haruGen += 1;
+    clearInterval(this.#ticking);
+    this.#ticking = 0;
+    const dialogue = this.#haru || this.#starting;
+    const recorder = this.#recorder;
+    this.#haru = null;
+    this.#starting = null;
+    this.#recorder = null;
+    try {
+      const rest = recorder ? await recorder.stop() : new Float32Array();
+      if (!dialogue) return;
+      if (graceful) {
+        if (rest.length) dialogue.push(rest);
+        await dialogue.hangUp();
+      } else {
+        dialogue.abort();
+      }
+    } catch {
+      dialogue?.abort();
+    } finally {
+      this.#closing = false;
+      this.#view.stop();
+      this.#status('');
+      this.#busy(false);
+      this.#ready();
+    }
+  }
+
   /** Ends the call and leaves the stage as it was. */
   async #hangUp() {
+    if (this.#haru || this.#starting || this.#closing) {
+      await this.#stopHaru(true);
+      $('talk-error').hidden = true;
+      return;
+    }
     await this.#ded.stop();
     this.#view.stop();
     this.#status('');
@@ -164,6 +335,16 @@ export class TalkPanel {
 
   /** Ends a call that is starting or going on, without waiting for the server. */
   #end() {
+    this.#haruGen += 1;
+    clearInterval(this.#ticking);
+    this.#ticking = 0;
+    const dialogue = this.#haru || this.#starting;
+    const recorder = this.#recorder;
+    this.#haru = null;
+    this.#starting = null;
+    this.#recorder = null;
+    dialogue?.abort();
+    if (recorder) void recorder.stop();
     void this.#ded.stop();
     this.#view.stop();
     this.#status('');

@@ -128,34 +128,46 @@
 
     <section class="panel" id="talk" role="tabpanel" aria-labelledby="tab-talk" hidden>
       <div class="talk-setup" id="talk-setup">
-        <div class="picker-slot" data-task="dialogue"></div>
         <form id="talk-form" novalidate>
-          <div class="fields">
-            <div class="field">
-              <label for="ded-name">Имя ребёнка</label>
-              <input id="ded-name" autocomplete="off" maxlength="80" placeholder="Миша">
-            </div>
-            <div class="field wide">
-              <label for="ded-facts">Что любит, что умеет</label>
-              <input id="ded-facts" maxlength="300" placeholder="Любит динозавров. Ходит в садик.">
-            </div>
-            <div class="field wide">
-              <label for="ded-gift">Какой подарок разрешён</label>
-              <input id="ded-gift" maxlength="200" placeholder="Конструктор">
-            </div>
-            <div class="field wide">
-              <label for="ded-voice">Голос</label>
-              <select id="ded-voice" aria-describedby="ded-voice-hint"></select>
-              <p class="hint" id="ded-voice-hint"></p>
-            </div>
+          <div class="field wide">
+            <label for="talk-mode">Режим</label>
+            <select id="talk-mode" aria-describedby="talk-mode-hint">
+              <option value="cascade">Каскад</option>
+              <option value="haru">Напрямую, Haru</option>
+            </select>
+            <p class="hint" id="talk-mode-hint">Фраза уходит в распознавание, текстовая модель отвечает, голос её произносит. Haru не нужна.</p>
           </div>
-          <p class="hint">Имя, факты и подарок нужны, без них звонок не начнётся.</p>
-          <p class="muted">Модель слушает и говорит сразу, через микрофон и динамики. Нужны наушники: иначе она слышит сама себя.</p>
-          <div class="fields" id="talk-options"></div>
-          <details class="more">
-            <summary>Ещё</summary>
-            <div class="fields" id="talk-more"></div>
-          </details>
+          <div id="talk-cascade">
+            <div class="fields">
+              <div class="field">
+                <label for="ded-name">Имя ребёнка</label>
+                <input id="ded-name" autocomplete="off" maxlength="80" placeholder="Миша">
+              </div>
+              <div class="field wide">
+                <label for="ded-facts">Что любит, что умеет</label>
+                <input id="ded-facts" maxlength="300" placeholder="Любит динозавров. Ходит в садик.">
+              </div>
+              <div class="field wide">
+                <label for="ded-gift">Какой подарок разрешён</label>
+                <input id="ded-gift" maxlength="200" placeholder="Конструктор">
+              </div>
+              <div class="field wide">
+                <label for="ded-voice">Голос</label>
+                <select id="ded-voice" aria-describedby="ded-voice-hint"></select>
+                <p class="hint" id="ded-voice-hint"></p>
+              </div>
+            </div>
+            <p class="hint">Имя, факты и подарок нужны, без них звонок не начнётся.</p>
+          </div>
+          <div id="talk-haru" hidden>
+            <div class="picker-slot" data-task="dialogue"></div>
+            <p class="muted">Haru слушает и говорит сама, одним весом. Её надо загрузить выше. Нужны наушники: иначе она слышит сама себя. На слабой машине кадры не успевают, для звонка оставлен каскад.</p>
+            <div class="fields" id="talk-options"></div>
+            <details class="more">
+              <summary>Ещё</summary>
+              <div class="fields" id="talk-more"></div>
+            </details>
+          </div>
         </form>
         <details class="voice-maker" id="talk-voice-maker" hidden>
           <summary>Голос из записи</summary>
