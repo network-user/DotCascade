@@ -10,7 +10,6 @@
 API:
     GET  /api/preset     -> persona\\call.json как есть
     GET  /api/voices     -> {"default","voices":[{"id","label","hint"}]}
-    POST /api/voice-preview {"voice"} -> WAV одной и той же фразы этим голосом
     POST /api/session    {"name","facts","gift","voice"?} -> {"session_id","greeting"?}
     POST /api/turn       multipart(session_id + file|text) или json {"session_id","text"}
                          -> {"user_text","answer_text","audio_url"}
@@ -204,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._streaming = False
         path = urlparse(self.path).path
-        if path in ("/api/session", "/api/turn", "/api/turn/stream", "/api/interrupt", "/api/voice-preview"):
+        if path in ("/api/session", "/api/turn", "/api/turn/stream", "/api/interrupt"):
             self._post_api(path)
         elif not self._serve_upstream():
             self._send_json(404, {"error": f"Неизвестный путь {path}"})
@@ -225,8 +224,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._handle_turn_stream()
             elif path == "/api/interrupt":
                 self._handle_interrupt()
-            elif path == "/api/voice-preview":
-                self._handle_voice_preview()
             else:
                 self._send_json(404, {"error": f"Неизвестный путь {path}"})
         except (SpeechError, LlmError) as exc:
@@ -260,14 +257,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_voices(self) -> None:
         self._send_json(200, {"default": default_voice_id(), "voices": voice_catalog()})
-
-    def _handle_voice_preview(self) -> None:
-        """Одна и та же фраза выбранным голосом, чтобы сравнить тембр до звонка."""
-        data = self._parse_payload()
-        voice = _voice_id(data.get("voice"))
-        with TURN_LOCK:
-            wav = synthesize("Алло! Это Дед Мороз. Привет!", voice)
-        self._send_raw(200, "audio/wav", wav)
 
     def _handle_audio(self, audio_id: str) -> None:
         with STATE_LOCK:
