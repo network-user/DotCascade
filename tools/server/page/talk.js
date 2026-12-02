@@ -29,6 +29,7 @@ export class TalkPanel {
   #voice = new AudioInput($('talk-voice-audio'));
   #ded;
   #busy;
+  #preview = null;
 
   /** `busy(running)` follows the start and the end of each conversation, which the panel's tab shows. */
   constructor(busy) {
@@ -44,7 +45,11 @@ export class TalkPanel {
       event.preventDefault();
       this.#addVoice();
     });
-    $('ded-voice').addEventListener('change', () => this.#showVoiceHint());
+    $('ded-voice').addEventListener('change', () => {
+      this.#stopPreview();
+      this.#showVoiceHint();
+    });
+    $('ded-voice-play').addEventListener('click', () => void this.#previewVoice());
     void this.#loadVoices();
     this.#ready();
   }
@@ -124,6 +129,48 @@ export class TalkPanel {
     $('ded-voice-hint').textContent = option?.dataset.hint || '';
   }
 
+  #stopPreview() {
+    const audio = this.#preview;
+    this.#preview = null;
+    if (!audio) return;
+    audio.pause();
+    if (audio.src) URL.revokeObjectURL(audio.src);
+  }
+
+  /** Одна и та же фраза выбранным голосом, чтобы сравнить тембр до звонка. */
+  async #previewVoice() {
+    const button = $('ded-voice-play');
+    const voice = $('ded-voice').value;
+    if (!voice || button.disabled) return;
+    this.#stopPreview();
+    button.disabled = true;
+    button.textContent = 'Готовлю…';
+    try {
+      const res = await fetch('/api/voice-preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ voice }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      const url = URL.createObjectURL(await res.blob());
+      const audio = new Audio(url);
+      this.#preview = audio;
+      audio.addEventListener('ended', () => {
+        if (this.#preview === audio) this.#preview = null;
+        URL.revokeObjectURL(url);
+      });
+      await audio.play();
+    } catch (e) {
+      $('ded-voice-hint').textContent = e.message || 'Не удалось проиграть голос';
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Послушать';
+    }
+  }
+
   async #start() {
     const name = $('ded-name').value.trim();
     const facts = $('ded-facts').value.trim();
@@ -134,6 +181,7 @@ export class TalkPanel {
       return;
     }
     $('talk-error').hidden = true;
+    this.#stopPreview();
     $('talk-stage').hidden = false;
     this.#view.start('Дед Мороз');
     this.#busy(true);

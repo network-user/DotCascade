@@ -537,6 +537,21 @@ details.voice-maker {
   padding-top: 12px;
 }
 
+.voice-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.voice-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.voice-row button {
+  flex: none;
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;
