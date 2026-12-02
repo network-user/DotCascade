@@ -389,9 +389,12 @@ class Handler(BaseHTTPRequestHandler):
             if not pcm:
                 raise SpeechError("Не удалось озвучить приветствие")
             greeting = {"text": greeting_text, "rate": rate, "audio": base64.b64encode(pcm).decode("ascii")}
+        dialogue = Dialogue(system, name, facts, gift)
+        if greeting:
+            dialogue.add_assistant(greeting["text"])
         with STATE_LOCK:
             SESSIONS[session_id] = {
-                "dialogue": Dialogue(system, name, facts, gift),
+                "dialogue": dialogue,
                 "pending": greeting["text"] if greeting else None,
                 "name": name,
                 "facts": facts,
@@ -427,9 +430,13 @@ class Handler(BaseHTTPRequestHandler):
                 session["heard"] = False
                 if pending:
                     interrupted = True
+                    dialogue = session["dialogue"]
                     if heard:
-                        # Ребёнок уже услышал начало: оставляем реплику, чтобы модель не повторила её целиком.
-                        session["dialogue"].add_assistant(pending)
+                        # Ребёнок уже услышал начало: реплика остаётся в памяти.
+                        if not dialogue.ends_with_assistant(pending):
+                            dialogue.add_assistant(pending)
+                    else:
+                        dialogue.drop_last_assistant(pending)
         self._send_json(200, {"interrupted": interrupted})
 
     def _handle_turn(self) -> None:
@@ -472,6 +479,8 @@ class Handler(BaseHTTPRequestHandler):
             )
             speech_wav = synthesize(answer_text, session.get("voice"), session.get("instructions"))
             audio_id = _store_audio(speech_wav)
+            if not dialogue.ends_with_assistant(answer_text):
+                dialogue.add_assistant(answer_text)
 
             with STATE_LOCK:
                 session["pending"] = answer_text
@@ -529,12 +538,18 @@ class Handler(BaseHTTPRequestHandler):
                     dialogue.pop_last()
                     self._send_json(409, {"error": "Ход прерван"})
                     return
+                if not dialogue.ends_with_assistant(answer_text):
+                    dialogue.add_assistant(answer_text)
                 session["pending"] = answer_text
 
             self._begin_ndjson()
             self._write_event({"type": "user", "text": user_text})
             self._write_event({"type": "answer", "text": answer_text})
-            print(f"[turn] услышал {len(user_text)} симв., ответ {len(answer_text)} симв.", flush=True)
+            print(
+                f"[turn] услышал {len(user_text)} симв., ответ {len(answer_text)} симв., "
+                f"в памяти {len(dialogue)} реплик",
+                flush=True,
+            )
 
             rate, resp = open_pcm(answer_text, session.get("voice"), session.get("instructions"))
             try:
@@ -605,11 +620,11 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _confirm_pending(session: dict) -> None:
-        """Новый ход значит: предыдущий ответ дослушан — добавляем его в историю."""
+        """Предыдущий ответ уже в памяти. Сюда он попадает второй раз только если ход оборвался раньше записи."""
         with STATE_LOCK:
             pending = session["pending"]
             session["pending"] = None
-        if pending is not None:
+        if pending and not session["dialogue"].ends_with_assistant(pending):
             session["dialogue"].add_assistant(pending)
 
     # ------------------------------------------------------------ общее
