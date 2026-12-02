@@ -129,7 +129,7 @@
     <section class="panel" id="talk" role="tabpanel" aria-labelledby="tab-talk" hidden>
       <div class="talk-setup" id="talk-setup">
         <div class="picker-slot" data-task="dialogue"></div>
-        <form id="talk-form" novalidate hidden>
+        <form id="talk-form" novalidate>
           <div class="fields">
             <div class="field">
               <label for="ded-name">Имя ребёнка</label>
@@ -143,8 +143,13 @@
               <label for="ded-gift">Какой подарок разрешён</label>
               <input id="ded-gift" maxlength="200" placeholder="Конструктор">
             </div>
+            <div class="field wide">
+              <label for="ded-voice">Голос</label>
+              <select id="ded-voice" aria-describedby="ded-voice-hint"></select>
+              <p class="hint" id="ded-voice-hint"></p>
+            </div>
           </div>
-          <p class="hint">Эти три строки собирают стартовую карточку. Если они пустые, разговор всё равно открывает Дед Мороз.</p>
+          <p class="hint">Имя, факты и подарок нужны, без них звонок не начнётся.</p>
           <p class="muted">Модель слушает и говорит сразу, через микрофон и динамики. Нужны наушники: иначе она слышит сама себя.</p>
           <div class="fields" id="talk-options"></div>
           <details class="more">
@@ -183,7 +188,7 @@
         <div class="talk-text" aria-live="polite"></div>
       </div>
       <div class="actions">
-        <button type="button" class="primary" id="talk-start" disabled>Начать разговор</button>
+        <button type="button" class="primary" id="talk-start">Начать разговор</button>
         <span class="recording-dot" id="talk-dot" aria-hidden="true" hidden></span>
         <p class="status" id="talk-status" role="status"></p>
       </div>

@@ -1,12 +1,9 @@
-// The talk panel: a conversation with a model that listens and speaks at once. Before it starts, the panel shows the
-// dialogue model's options (a character card, where the model takes one) and makes a voice from a recording; while it
-// runs, the settings fold away and the conversation fills the panel (talk-view.js), heard through the microphone and
-// played on the speakers (dialogue.js).
+// The talk panel. The dialogue model's options stay on the form, and the call itself is Ded Moroz: name, facts, gift and
+// voice start DedCall, which listens and speaks on the talk stage (talk-view.js, ded-call.js).
 
 import * as api from './api.js';
-import { Recorder } from './audio.js';
 import { AudioInput } from './audio-input.js';
-import { Dialogue } from './dialogue.js';
+import { DedCall } from './ded-call.js';
 import { OptionForm, withServerDefaults } from './options.js';
 import { TalkView } from './talk-view.js';
 
@@ -24,71 +21,41 @@ const OPENING_CARD = {
     'Если ребёнок хочет закончить, тепло прощаешься.',
 };
 
-/** Три поля статьи. Пустые не подменяют карточку. */
-function visitCard() {
-  const name = $('ded-name').value.trim();
-  const facts = $('ded-facts').value.trim();
-  const gift = $('ded-gift').value.trim();
-  if (!name && !facts && !gift) return null;
-  const child = name || 'ребёнок';
-  const known = facts || 'взрослый не оставил подробностей';
-  const present = gift || 'подарок, который взрослый разрешил';
-  return {
-    name: 'Дед Мороз',
-    language: 'ru',
-    speak_first: true,
-    persona:
-      `Ты Дед Мороз. Разговариваешь по телефону с ребёнком по имени ${child}. ` +
-      'Говори по-русски, как добрый дедушка, который рад услышать знакомый голос. ' +
-      `Взрослый передал тебе пару подробностей: ${known}. ` +
-      'Можешь подхватить знакомую тему, когда она к месту. Если ребёнок тебя поправил, поверь ему. ' +
-      `Взрослый разрешил один подарок: ${present}. Вспомни о нём, когда ребёнок сам заговорит о подарках. ` +
-      `Если он просит другой подарок, не соглашайся и назови ${present}. Цвет и размер оставь сюрпризом. ` +
-      'Ответь одним-двумя короткими предложениями. Задавай максимум один вопрос. ' +
-      'Не спрашивай адрес, не зови в гости, не проси открыть дверь. Если ребёнок хочет закончить, тепло попрощайся.',
-  };
-}
-
-/** How often the microphone's samples go to the server. */
-const TICK_MS = 50;
-
-function clock(seconds) {
-  const whole = Math.floor(seconds);
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
-}
-
 export class TalkPanel {
   #held = null;
   #options = null;
   #cardSet = false;
   #view = new TalkView($('talk-stage'));
   #voice = new AudioInput($('talk-voice-audio'));
-  #recorder = null;
-  #dialogue = null;
-  /**
-   * The recorder and the conversation of a start whose microphone or prompt is not there yet, {recorder, dialogue}; a
-   * hang-up or a change of model stops both at once, since a microphone whose permission is never answered would hold
-   * the server's one conversation until then.
-   */
-  #starting = null;
-  #ticking = 0;
+  #ded;
   #busy;
 
   /** `busy(running)` follows the start and the end of each conversation, which the panel's tab shows. */
   constructor(busy) {
     this.#busy = busy;
-    $('talk-start').addEventListener('click', () => (this.#dialogue || this.#starting ? this.#hangUp() : this.#start()));
+    this.#ded = new DedCall(this.#view, (text) => this.#status(text), (error) => this.#fail(error));
+    $('talk-start').addEventListener('click', (event) => {
+      // The second click of a double-click would hang up a call that just started, or start one that just ended.
+      if (event.detail > 1) return;
+      if (this.#ded.running) this.#hangUp();
+      else this.#start();
+    });
     $('talk-voice-form').addEventListener('submit', (event) => {
       event.preventDefault();
       this.#addVoice();
     });
+    $('ded-voice').addEventListener('change', () => this.#showVoiceHint());
+    void this.#loadVoices();
+    this.#ready();
   }
 
-  /** Shows the dialogue model held, `held` of GET /speech/models, or that there is none; a conversation going on ends. */
+  /** Shows the dialogue model held, `held` of GET /speech/models, or that there is none; a call going on ends. */
   show(held) {
+    // A refresh of the model list must not hang up a call that is already going.
+    if (this.#ded.running) return;
     this.#end();
     this.#held = held;
-    $('talk-form').hidden = held === null;
+    $('talk-form').hidden = false;
     $('talk-voice-maker').hidden = !held?.model.voice_recordings;
     if (held) {
       const kept = this.#options?.values() ?? {};
@@ -98,20 +65,23 @@ export class TalkPanel {
       this.#cardSet = true;
     } else {
       this.#options = null;
+      $('talk-options').replaceChildren();
+      $('talk-more').replaceChildren();
+      $('talk-more').closest('details').hidden = true;
     }
     this.#ready();
   }
 
   #ready() {
-    const talking = this.#dialogue !== null || this.#starting !== null;
+    const talking = this.#ded.running;
     const button = $('talk-start');
     button.textContent = talking ? 'Положить трубку' : 'Начать разговор';
     button.classList.toggle('primary', !talking);
     button.classList.toggle('stop', talking);
-    button.disabled = !this.#held;
-    button.title = this.#held ? '' : 'Сначала выберите модель';
+    button.disabled = false;
+    button.title = '';
     $('talk-setup').hidden = talking;
-    $('talk-dot').hidden = this.#dialogue === null;
+    $('talk-dot').hidden = !talking;
   }
 
   #status(text) {
@@ -120,7 +90,7 @@ export class TalkPanel {
 
   /** Shows a failure next to its cause: an option's field, or below the conversation. */
   #fail(e) {
-    $('talk-setup').hidden = false;
+    if (!this.#ded.running) $('talk-setup').hidden = false;
     const field = e.param?.split('.').pop();
     if (!(field && this.#options?.showError(field, e.message))) {
       $('talk-error').textContent = e.name === 'NotAllowedError' ? 'Браузер не пустил к микрофону.' : e.message;
@@ -128,110 +98,76 @@ export class TalkPanel {
     }
   }
 
-  async #start() {
-    if (!this.#held) return;
-    $('talk-error').hidden = true;
-    this.#options.clearErrors();
-    const visit = visitCard();
-    const options = visit ? { ...this.#options.values(), ...visit } : this.#options.values();
-    const rate = this.#held.model.sample_rate;
-    const recorder = new Recorder(rate);
-    const dialogue = new Dialogue(
-      (samples, rate, time, text) => this.#view.said(samples, rate, time, text),
-      (e) => {
-        this.#end();
-        this.#fail(e);
-        this.#ready();
-      },
-    );
-    const starting = { recorder, dialogue };
-    this.#starting = starting;
-    this.#ready();
-    $('talk-stage').hidden = false;
-    this.#view.start(options.name || this.#held.model.basename || this.#held.model.name);
-    this.#status('Начинаю разговор');
-    const [microphone, session] = await Promise.allSettled([recorder.start(), dialogue.open(options)]);
-    if (this.#starting !== starting) {
-      // A microphone given after the start was stopped is turned off as soon as it is there.
-      await recorder.stop();
-      return;
+  async #loadVoices() {
+    try {
+      const res = await fetch('/api/voices');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      const select = $('ded-voice');
+      select.replaceChildren();
+      for (const voice of data.voices || []) {
+        const option = document.createElement('option');
+        option.value = voice.id;
+        option.textContent = voice.label || voice.id;
+        option.dataset.hint = voice.hint || '';
+        select.append(option);
+      }
+      if ([...select.options].some((option) => option.value === data.default)) select.value = data.default;
+      this.#showVoiceHint();
+    } catch (e) {
+      $('ded-voice-hint').textContent = e.message || 'Не удалось загрузить голоса';
     }
-    if (microphone.status === 'rejected' || session.status === 'rejected') {
-      dialogue.abort();
-      await recorder.stop();
-      this.#starting = null;
-      this.#view.stop();
-      this.#fail(microphone.status === 'rejected' ? microphone.reason : session.reason);
-      this.#status('');
-      this.#ready();
-      return;
-    }
-    // The conversation begins with the model's first frame: what the microphone heard while the prompt ran came before it.
-    recorder.take();
-    this.#starting = null;
-    this.#recorder = recorder;
-    this.#dialogue = dialogue;
-    this.#busy(true);
-    this.#ready();
-    const began = TalkView.now();
-    const tick = () => {
-      const samples = recorder.take();
-      if (!samples.length) return;
-      this.#view.heard(samples, rate, TalkView.now() - samples.length / rate);
-      dialogue.push(samples);
-      this.#status(clock(TalkView.now() - began));
-    };
-    this.#ticking = setInterval(tick, TICK_MS);
   }
 
-  /** Ends the conversation once the server has answered what it heard, and leaves it on the stage. */
-  async #hangUp() {
-    if (this.#starting) {
-      this.#stopStarting();
-      this.#ready();
+  #showVoiceHint() {
+    const option = $('ded-voice').selectedOptions[0];
+    $('ded-voice-hint').textContent = option?.dataset.hint || '';
+  }
+
+  async #start() {
+    const name = $('ded-name').value.trim();
+    const facts = $('ded-facts').value.trim();
+    const gift = $('ded-gift').value.trim();
+    if (!name || !facts || !gift) {
+      $('talk-error').textContent = 'Нужны имя, факты и подарок.';
+      $('talk-error').hidden = false;
       return;
     }
-    const dialogue = this.#dialogue;
-    clearInterval(this.#ticking);
-    const rest = await this.#recorder.stop();
-    this.#recorder = null;
-    dialogue.push(rest);
-    this.#status('Кладу трубку');
+    $('talk-error').hidden = true;
+    $('talk-stage').hidden = false;
+    this.#view.start('Дед Мороз');
+    this.#busy(true);
+    const pending = this.#ded.start({ name, facts, gift, voice: $('ded-voice').value });
+    this.#ready();
     try {
-      await dialogue.hangUp();
-    } catch (e) {
-      this.#fail(e);
+      await pending;
+    } catch {
+      // DedCall already reported this through onFail.
     }
-    if (this.#dialogue === dialogue) this.#dialogue = null;
+    if (!this.#ded.running) {
+      this.#view.stop();
+      this.#status('');
+      this.#busy(false);
+    }
+    this.#ready();
+  }
+
+  /** Ends the call and leaves the stage as it was. */
+  async #hangUp() {
+    await this.#ded.stop();
     this.#view.stop();
     this.#status('');
     this.#busy(false);
+    $('talk-error').hidden = true;
     this.#ready();
   }
 
-  /** Stops a start under way: its conversation and its microphone, whichever is there already. */
-  #stopStarting() {
-    const { recorder, dialogue } = this.#starting;
-    this.#starting = null;
-    dialogue.abort();
-    recorder.stop();
-    this.#view.stop();
-    this.#status('');
-  }
-
-  /** Ends a conversation that is starting or going on, without waiting for the server. */
+  /** Ends a call that is starting or going on, without waiting for the server. */
   #end() {
-    if (this.#starting) this.#stopStarting();
-    clearInterval(this.#ticking);
-    this.#recorder?.stop();
-    this.#recorder = null;
-    if (this.#dialogue) {
-      this.#dialogue.abort();
-      this.#dialogue = null;
-      this.#busy(false);
-    }
+    void this.#ded.stop();
     this.#view.stop();
     this.#status('');
+    this.#busy(false);
   }
 
   async #addVoice() {
