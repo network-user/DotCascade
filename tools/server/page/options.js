@@ -12,8 +12,20 @@ const LONG = new Set(['instructions', 'prompt', 'persona']);
 const UNBOUNDED = 1e6;
 let fieldCount = 0;
 
+const LABELS = {
+  voice: 'Голос',
+  language: 'Язык',
+  speed: 'Скорость',
+  seed: 'Зерно',
+  instructions: 'Как говорить',
+  prompt: 'Подсказка',
+  name: 'Имя',
+  persona: 'Кто говорит',
+  speak_first: 'Начинает сам',
+};
+
 function label(name) {
-  return name[0].toUpperCase() + name.slice(1).replaceAll('_', ' ');
+  return LABELS[name] || name[0].toUpperCase() + name.slice(1).replaceAll('_', ' ');
 }
 
 /** The range of a number as a user reads it: "0 to 1", "1 or more", "above 0", or nothing for one without bounds. */
@@ -42,11 +54,11 @@ export function withServerDefaults(held) {
 }
 
 function hint(option) {
-  if (option.name === 'seed' && !option.server) return 'drawn for each request when empty';
+  if (option.name === 'seed' && !option.server) return 'если пусто, зерно новое на каждый запрос';
   const parts = [];
   const shown = option.default !== undefined && (option.type === 'int' || option.type === 'float');
-  if (shown) parts.push(`default ${option.default}${option.server ? ', set when the server started' : ''}`);
-  else if (option.server) parts.push('default set when the server started');
+  if (shown) parts.push(`по умолчанию ${option.default}${option.server ? ', задано при запуске' : ''}`);
+  else if (option.server) parts.push('значение задано при запуске');
   if (option.type === 'int' || option.type === 'float') parts.push(range(option));
   return parts.filter(Boolean).join(', ');
 }
@@ -98,7 +110,7 @@ export class OptionForm {
       input = this.#voices(option, info, help);
     } else if (option.choices) {
       input = document.createElement('select');
-      if (!option.required) input.append(new Option(option.default !== undefined ? `Default (${this.#choiceText(option, option.default)})` : 'Default', ''));
+      if (!option.required) input.append(new Option(option.default !== undefined ? `Как у модели (${this.#choiceText(option, option.default)})` : 'Как у модели', ''));
       if (option.server && option.own !== undefined && !option.choices.includes(option.own)) {
         input.append(new Option(this.#choiceText(option, option.own), option.own));
       }
@@ -135,7 +147,7 @@ export class OptionForm {
     const select = document.createElement('select');
     const voices = new Map((info.voices ?? []).map((v) => [v.name, v]));
     if (option.choices.length === 0) {
-      select.append(new Option('No voice yet', ''));
+      select.append(new Option('Голоса пока нет', ''));
       select.disabled = true;
     }
     const groups = new Map();
@@ -153,7 +165,7 @@ export class OptionForm {
     // The description says what the name does not: the voice's character, and its gender where the model gives one.
     const describe = () => {
       const voice = voices.get(select.value);
-      const none = option.choices.length === 0 && info.voice_recordings ? 'Make one from a recording below.' : '';
+      const none = option.choices.length === 0 && info.voice_recordings ? 'Соберите его из записи ниже.' : '';
       help.textContent = voice ? voice.description || voice.gender : none;
     };
     select.addEventListener('change', (event) => {

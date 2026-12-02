@@ -34,7 +34,7 @@ export function languageList(tags, prefix = '') {
   }
   const details = document.createElement('details');
   const summary = document.createElement('summary');
-  summary.textContent = `${prefix}${listed.length} languages`;
+  summary.textContent = `${prefix}${listed.length} языков`;
   const p = document.createElement('p');
   p.textContent = listed.join(', ');
   details.append(summary, p);
@@ -43,7 +43,7 @@ export function languageList(tags, prefix = '') {
 
 /** A short phrase for the languages a model is the one to start with: "Japanese", "29 languages". */
 export function startPhrase(tags) {
-  return tags.length <= SHOWN ? languageNames(tags).join(', ') : `${tags.length} languages`;
+  return tags.length <= SHOWN ? languageNames(tags).join(', ') : `${tags.length} языков`;
 }
 
 /**

@@ -12,6 +12,43 @@ import { TalkView } from './talk-view.js';
 
 const $ = (id) => document.getElementById(id);
 
+/** Карточка, с которой разговор открывается, пока взрослый не заполнил свои поля и не правил опции. */
+const OPENING_CARD = {
+  name: 'Дед Мороз',
+  language: 'ru',
+  speak_first: true,
+  persona:
+    'Ты Дед Мороз. Говоришь по-русски, тепло и коротко, как добрый дедушка по телефону. ' +
+    'Рад услышать ребёнка. Отвечаешь одним или двумя предложениями и задаёшь не больше одного вопроса. ' +
+    'Не спрашиваешь адрес, не зовёшь в гости и не просишь открыть дверь. ' +
+    'Если ребёнок хочет закончить, тепло прощаешься.',
+};
+
+/** Три поля статьи. Пустые не подменяют карточку. */
+function visitCard() {
+  const name = $('ded-name').value.trim();
+  const facts = $('ded-facts').value.trim();
+  const gift = $('ded-gift').value.trim();
+  if (!name && !facts && !gift) return null;
+  const child = name || 'ребёнок';
+  const known = facts || 'взрослый не оставил подробностей';
+  const present = gift || 'подарок, который взрослый разрешил';
+  return {
+    name: 'Дед Мороз',
+    language: 'ru',
+    speak_first: true,
+    persona:
+      `Ты Дед Мороз. Разговариваешь по телефону с ребёнком по имени ${child}. ` +
+      'Говори по-русски, как добрый дедушка, который рад услышать знакомый голос. ' +
+      `Взрослый передал тебе пару подробностей: ${known}. ` +
+      'Можешь подхватить знакомую тему, когда она к месту. Если ребёнок тебя поправил, поверь ему. ' +
+      `Взрослый разрешил один подарок: ${present}. Вспомни о нём, когда ребёнок сам заговорит о подарках. ` +
+      `Если он просит другой подарок, не соглашайся и назови ${present}. Цвет и размер оставь сюрпризом. ` +
+      'Ответь одним-двумя короткими предложениями. Задавай максимум один вопрос. ' +
+      'Не спрашивай адрес, не зови в гости, не проси открыть дверь. Если ребёнок хочет закончить, тепло попрощайся.',
+  };
+}
+
 /** How often the microphone's samples go to the server. */
 const TICK_MS = 50;
 
@@ -23,6 +60,7 @@ function clock(seconds) {
 export class TalkPanel {
   #held = null;
   #options = null;
+  #cardSet = false;
   #view = new TalkView($('talk-stage'));
   #voice = new AudioInput($('talk-voice-audio'));
   #recorder = null;
@@ -55,7 +93,9 @@ export class TalkPanel {
     if (held) {
       const kept = this.#options?.values() ?? {};
       this.#options = new OptionForm(withServerDefaults(held), $('talk-options'), $('talk-more'));
+      if (!this.#cardSet) this.#options.restore(OPENING_CARD);
       this.#options.restore(kept);
+      this.#cardSet = true;
     } else {
       this.#options = null;
     }
@@ -65,11 +105,11 @@ export class TalkPanel {
   #ready() {
     const talking = this.#dialogue !== null || this.#starting !== null;
     const button = $('talk-start');
-    button.textContent = talking ? 'Hang up' : 'Start talking';
+    button.textContent = talking ? 'Положить трубку' : 'Начать разговор';
     button.classList.toggle('primary', !talking);
     button.classList.toggle('stop', talking);
     button.disabled = !this.#held;
-    button.title = this.#held ? '' : 'Choose a model first';
+    button.title = this.#held ? '' : 'Сначала выберите модель';
     $('talk-setup').hidden = talking;
     $('talk-dot').hidden = this.#dialogue === null;
   }
@@ -83,7 +123,7 @@ export class TalkPanel {
     $('talk-setup').hidden = false;
     const field = e.param?.split('.').pop();
     if (!(field && this.#options?.showError(field, e.message))) {
-      $('talk-error').textContent = e.name === 'NotAllowedError' ? 'The browser was not allowed to use the microphone.' : e.message;
+      $('talk-error').textContent = e.name === 'NotAllowedError' ? 'Браузер не пустил к микрофону.' : e.message;
       $('talk-error').hidden = false;
     }
   }
@@ -92,7 +132,8 @@ export class TalkPanel {
     if (!this.#held) return;
     $('talk-error').hidden = true;
     this.#options.clearErrors();
-    const options = this.#options.values();
+    const visit = visitCard();
+    const options = visit ? { ...this.#options.values(), ...visit } : this.#options.values();
     const rate = this.#held.model.sample_rate;
     const recorder = new Recorder(rate);
     const dialogue = new Dialogue(
@@ -108,7 +149,7 @@ export class TalkPanel {
     this.#ready();
     $('talk-stage').hidden = false;
     this.#view.start(options.name || this.#held.model.basename || this.#held.model.name);
-    this.#status('Starting the conversation');
+    this.#status('Начинаю разговор');
     const [microphone, session] = await Promise.allSettled([recorder.start(), dialogue.open(options)]);
     if (this.#starting !== starting) {
       // A microphone given after the start was stopped is turned off as soon as it is there.
@@ -155,7 +196,7 @@ export class TalkPanel {
     const rest = await this.#recorder.stop();
     this.#recorder = null;
     dialogue.push(rest);
-    this.#status('Hanging up');
+    this.#status('Кладу трубку');
     try {
       await dialogue.hangUp();
     } catch (e) {
@@ -209,12 +250,12 @@ export class TalkPanel {
       return fail('Name the voice, so that you can choose it.');
     }
     $('talk-voice-add').disabled = true;
-    $('talk-voice-status').textContent = 'Making the voice';
+    $('talk-voice-status').textContent = 'Собираю голос';
     try {
       const recording = await this.#voice.wav(this.#held.model.sample_rate);
       this.show(await api.addVoice(name.value.trim(), recording, 'dialogue'));
       this.#options.select('voice', name.value.trim());
-      $('talk-voice-status').textContent = `Added ${name.value.trim()}, chosen above.`;
+      $('talk-voice-status').textContent = `Добавлен ${name.value.trim()}, он уже выбран выше.`;
       name.value = '';
     } catch (e) {
       $('talk-voice-status').textContent = '';

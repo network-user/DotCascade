@@ -1,29 +1,31 @@
-/* The colours, radii and spacing of the page, in light and in dark as the system sets it. */
+/* Winter day: snow, coat red, pine, a little gold. Dark is a night sky with the same roles. */
 :root {
   color-scheme: light dark;
-  --bg: #f4f5f7;
-  --surface: #ffffff;
-  --sunken: #f1f3f6;
-  --disabled: #eceef2;
-  --text: #1b1f24;
-  --muted: #646d79;
-  --border: #d5d9e0;
-  --border-strong: #b8bfca;
-  --accent: #2b5fd9;
-  --accent-hover: #2350b8;
-  --accent-text: #ffffff;
-  --accent-soft: #e8eefc;
-  --start: #116b45;
-  --start-soft: #e1f3e9;
-  --danger: #b3261e;
-  --danger-soft: #fbe9e7;
+  --bg: #e7eef6;
+  --sky: #d5e4f4;
+  --surface: #fffdf8;
+  --sunken: #f4f7fb;
+  --disabled: #e7edf4;
+  --text: #1c2430;
+  --muted: #5c6b7c;
+  --border: #d5deea;
+  --border-strong: #b7c5d6;
+  --accent: #b42334;
+  --accent-hover: #8e1c2a;
+  --accent-text: #fffdf8;
+  --accent-soft: #fdecee;
+  --gold: #8a6424;
+  --start: #1d6b48;
+  --start-soft: #e3f3ea;
+  --danger: #9f1d2e;
+  --danger-soft: #fdecee;
   --wave-played: var(--accent);
-  --wave-rest: #c5cbd5;
-  --talk-you: #3f9d78;
-  --talk-you-light: #c3e08f;
-  --talk-model: #ea714c;
-  --talk-model-light: #ffc493;
-  --talk-dots: #bfc5cf;
+  --wave-rest: #c5d0de;
+  --talk-you: #2d6eab;
+  --talk-you-light: #b9d7f2;
+  --talk-model: #c4522a;
+  --talk-model-light: #f6c9a2;
+  --talk-dots: #c5d0de;
   --radius: 14px;
   --radius-small: 8px;
   --space: 16px;
@@ -35,28 +37,30 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #101216;
-    --surface: #191c21;
-    --sunken: #14171b;
-    --disabled: #23272e;
-    --text: #e7e9ed;
-    --muted: #98a1ad;
-    --border: #2f343c;
-    --border-strong: #454c57;
-    --accent: #7aa5ff;
-    --accent-hover: #9bbcff;
-    --accent-text: #0c1324;
-    --accent-soft: #1d2840;
+    --bg: #0e1a2b;
+    --sky: #16324e;
+    --surface: #162536;
+    --sunken: #121e2e;
+    --disabled: #1d2c3e;
+    --text: #e7eef6;
+    --muted: #9aabbd;
+    --border: #2c4158;
+    --border-strong: #3d5670;
+    --accent: #e85d6c;
+    --accent-hover: #f08b96;
+    --accent-text: #1a0c10;
+    --accent-soft: #3a1c24;
+    --gold: #e7c98a;
     --start: #7ad3a3;
     --start-soft: #17301f;
     --danger: #ff8f86;
     --danger-soft: #3a1c1a;
-    --wave-rest: #3c434d;
-    --talk-you: #5fc497;
-    --talk-you-light: #c9e79b;
-    --talk-model: #ff8a62;
-    --talk-model-light: #ffca9e;
-    --talk-dots: #4a525e;
+    --wave-rest: #3c4d60;
+    --talk-you: #7eb6e6;
+    --talk-you-light: #d5e8f8;
+    --talk-model: #f0a36a;
+    --talk-model-light: #f8d7b4;
+    --talk-dots: #4a5d72;
     --shadow: none;
     --shadow-raised: 0 12px 40px rgb(0 0 0 / 50%);
   }
@@ -70,9 +74,29 @@
 
 body {
   margin: 0;
-  background: var(--bg);
+  min-height: 100vh;
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(1.5px 1.5px at 8% 40px, rgb(255 255 255 / 75%) 50%, transparent 51%),
+    radial-gradient(1px 1px at 18% 120px, rgb(255 255 255 / 50%) 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 31% 70px, rgb(255 255 255 / 40%) 50%, transparent 51%),
+    radial-gradient(1px 1px at 47% 150px, rgb(255 255 255 / 55%) 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 62% 48px, rgb(255 255 255 / 45%) 50%, transparent 51%),
+    radial-gradient(1px 1px at 74% 130px, rgb(255 255 255 / 50%) 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 88% 80px, rgb(255 255 255 / 35%) 50%, transparent 51%),
+    linear-gradient(180deg, var(--sky) 0%, var(--bg) 340px);
+  background-repeat: no-repeat;
   color: var(--text);
   font: 15px/1.5 var(--font);
+}
+
+.kicker {
+  flex-basis: 100%;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--gold);
 }
 
 [hidden] {

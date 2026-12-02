@@ -473,7 +473,7 @@ try {
     `);
     await racing((async () => { while (!lines("dialogue from \\S+: \\d+ frames, [\\d.]+ s of the model's audio in [\\d.]+ s, gone")) await wait(100); })(),
                  running, 60000, 'the server to end the conversation stopped while it started');
-    if (begun !== 'Hang up' || stopped.button !== 'Start talking' || stopped.folded) {
+    if (begun !== 'Положить трубку' || stopped.button !== 'Начать разговор' || stopped.folded) {
       throw new Error(`a hang-up while the microphone's permission was unanswered: the button said ${begun}, then ${JSON.stringify(stopped)}`);
     }
     console.log('talk: a hang-up while the microphone\'s permission was unanswered stopped the conversation, which the server ended');
@@ -509,7 +509,7 @@ try {
       }
       const text = document.querySelector('#talk-stage .talk-text').textContent;
       $('talk-start').click();
-      await until(() => !$('talk-setup').hidden && $('talk-start').textContent === 'Start talking', 'the hang-up');
+      await until(() => !$('talk-setup').hidden && $('talk-start').textContent === 'Начать разговор', 'the hang-up');
       return {
         error: $('talk-error').hidden ? null : $('talk-error').textContent, folded, quiet, most, text,
         name: document.querySelector('#talk-stage .talk-title .talk-model-name').textContent,

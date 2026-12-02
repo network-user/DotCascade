@@ -1,80 +1,80 @@
 <!doctype html>
-<html lang="en">
+<html lang="ru">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>speech.cpp</title>
+  <title>Дед Мороз</title>
   <link rel="stylesheet" href="/page/style.css">
   <script type="module" src="/page/main.js"></script>
 </head>
 <body>
   <header class="masthead">
-    <h1>speech.cpp</h1>
+    <p class="kicker">новогодняя речь</p>
+    <h1>Дед Мороз</h1>
     <p class="muted" id="about"></p>
   </header>
 
   <main>
     <p class="notice" id="page-error" role="alert" hidden></p>
 
-    <div class="tabs" id="tabs" role="tablist" aria-label="What to do">
-      <button type="button" role="tab" id="tab-speak" aria-controls="speak">Speak</button>
-      <button type="button" role="tab" id="tab-transcribe" aria-controls="transcribe">Transcribe</button>
-      <button type="button" role="tab" id="tab-live" aria-controls="live">Live</button>
-      <button type="button" role="tab" id="tab-talk" aria-controls="talk">Talk</button>
+    <div class="tabs" id="tabs" role="tablist" aria-label="Что сделать">
+      <button type="button" role="tab" id="tab-speak" aria-controls="speak">Сказать</button>
+      <button type="button" role="tab" id="tab-transcribe" aria-controls="transcribe">Разобрать</button>
+      <button type="button" role="tab" id="tab-live" aria-controls="live">Сразу</button>
+      <button type="button" role="tab" id="tab-talk" aria-controls="talk">Разговор</button>
     </div>
 
     <section class="panel" id="speak" role="tabpanel" aria-labelledby="tab-speak">
       <div class="picker-slot" data-task="synthesis"></div>
       <form id="speak-form" novalidate hidden>
         <div class="field">
-          <label for="speak-text">Text</label>
-          <textarea id="speak-text" rows="4" required aria-describedby="speak-text-hint speak-text-error"></textarea>
-          <p class="hint" id="speak-text-hint">Ctrl+Enter or ⌘+Enter speaks it.</p>
+          <label for="speak-text">Текст</label>
+          <textarea id="speak-text" rows="4" required aria-describedby="speak-text-hint speak-text-error" placeholder="Алло, Миша? Это Дед Мороз."></textarea>
+          <p class="hint" id="speak-text-hint">Ctrl+Enter или ⌘+Enter произносит текст.</p>
           <p class="error" id="speak-text-error" hidden></p>
         </div>
         <div class="fields" id="speak-options"></div>
         <details class="more">
-          <summary>More options</summary>
+          <summary>Ещё</summary>
           <div class="fields" id="speak-more"></div>
         </details>
         <div class="actions">
-          <button type="submit" class="primary" id="speak-start">Speak</button>
-          <button type="button" id="speak-stop" hidden>Stop</button>
+          <button type="submit" class="primary" id="speak-start">Сказать</button>
+          <button type="button" id="speak-stop" hidden>Стоп</button>
           <p class="status" id="speak-status" role="status"></p>
         </div>
         <p class="error" id="speak-error" role="alert" hidden></p>
       </form>
       <div class="result speech-result" id="speech-result" hidden>
         <div class="player">
-          <button type="button" class="icon-button" id="speech-play" aria-label="Play">
+          <button type="button" class="icon-button" id="speech-play" aria-label="Слушать">
             <svg class="icon-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg>
             <svg class="icon-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h3v11H4zM9 2.5h3v11H9z"/></svg>
           </button>
           <div class="wave">
             <canvas id="speech-wave" aria-hidden="true"></canvas>
-            <input type="range" id="speech-seek" min="0" max="1" step="0.001" value="0" aria-label="Position in the speech">
+            <input type="range" id="speech-seek" min="0" max="1" step="0.001" value="0" aria-label="Место в записи">
           </div>
           <span class="time" id="speech-time">0:00</span>
         </div>
         <div class="result-actions">
-          <button type="button" id="speech-save">Save WAVE</button>
-          <button type="button" id="speech-transcribe">Transcribe this</button>
+          <button type="button" id="speech-save">Сохранить WAVE</button>
+          <button type="button" id="speech-transcribe">Разобрать это</button>
         </div>
         <p class="meta" id="speech-meta"></p>
       </div>
       <details class="voice-maker" id="voice-maker" hidden>
-        <summary>Make a voice from a recording</summary>
+        <summary>Голос из записи</summary>
         <form id="voice-form" novalidate>
-          <p class="muted">A few seconds of one speaker, without music or noise. The voice lasts while the model stays
-            loaded.</p>
+          <p class="muted">Несколько секунд одного голоса, без музыки и шума. Голос живёт, пока модель загружена.</p>
           <div class="audio-slot" id="voice-audio"></div>
           <div class="field">
-            <label for="voice-name">Name of the voice</label>
+            <label for="voice-name">Имя голоса</label>
             <input id="voice-name" required autocomplete="off" spellcheck="false" aria-describedby="voice-error">
           </div>
           <div class="actions">
-            <button type="submit" class="primary" id="voice-add">Add the voice</button>
+            <button type="submit" class="primary" id="voice-add">Добавить голос</button>
             <p class="status" id="voice-status" role="status"></p>
           </div>
           <p class="error" id="voice-error" role="alert" hidden></p>
@@ -90,8 +90,8 @@
         <div class="audio-slot" id="transcribe-audio"></div>
         <div class="fields" id="transcribe-options"></div>
         <div class="actions">
-          <button type="submit" class="primary" id="transcribe-start" disabled>Transcribe</button>
-          <button type="button" id="transcribe-stop" hidden>Stop</button>
+          <button type="submit" class="primary" id="transcribe-start" disabled>Разобрать</button>
+          <button type="button" id="transcribe-stop" hidden>Стоп</button>
           <p class="status" id="transcribe-status" role="status"></p>
         </div>
         <p class="error" id="transcribe-error" role="alert" hidden></p>
@@ -103,21 +103,21 @@
       <div class="picker-slot" data-task="recognition"></div>
       <div class="picker-slot" data-task="detection"></div>
       <form id="live-form" novalidate>
-        <p class="muted">Transcribes the microphone while you speak. The detection model finds where each utterance starts and
-          ends; text in grey is an utterance still being said, replaced by its final text when it ends.</p>
+        <p class="muted">Пишет микрофон, пока вы говорите. Модель тишины находит начало и конец фразы. Серый текст ещё
+          произносится и сменяется готовой фразой, когда наступает пауза.</p>
         <div class="fields" id="live-options"></div>
         <details class="more">
-          <summary>More options</summary>
+          <summary>Ещё</summary>
           <div class="fields">
             <div class="field">
-              <label for="live-silence">Pause that ends an utterance</label>
+              <label for="live-silence">Пауза, которая заканчивает фразу</label>
               <input type="number" id="live-silence" min="100" max="2000" step="50" value="500" inputmode="numeric" aria-describedby="live-silence-hint">
-              <p class="hint" id="live-silence-hint">ms; shorter gives the final text sooner, and cuts an utterance at shorter pauses</p>
+              <p class="hint" id="live-silence-hint">мс. Короче — готовый текст раньше, и фраза обрывается на более короткой паузе</p>
             </div>
           </div>
         </details>
         <div class="actions">
-          <button type="submit" class="primary" id="live-start" disabled>Start</button>
+          <button type="submit" class="primary" id="live-start" disabled>Начать</button>
           <span class="recording-dot" id="live-dot" aria-hidden="true" hidden></span>
           <p class="status" id="live-status" role="status"></p>
         </div>
@@ -130,26 +130,40 @@
       <div class="talk-setup" id="talk-setup">
         <div class="picker-slot" data-task="dialogue"></div>
         <form id="talk-form" novalidate hidden>
-          <p class="muted">Talks with a model that listens and speaks at once, through the microphone and the speakers. Use
-            headphones: the model hears what the speakers play.</p>
+          <div class="fields">
+            <div class="field">
+              <label for="ded-name">Имя ребёнка</label>
+              <input id="ded-name" autocomplete="off" maxlength="80" placeholder="Миша">
+            </div>
+            <div class="field wide">
+              <label for="ded-facts">Что любит, что умеет</label>
+              <input id="ded-facts" maxlength="300" placeholder="Любит динозавров. Ходит в садик.">
+            </div>
+            <div class="field wide">
+              <label for="ded-gift">Какой подарок разрешён</label>
+              <input id="ded-gift" maxlength="200" placeholder="Конструктор">
+            </div>
+          </div>
+          <p class="hint">Эти три строки собирают стартовую карточку. Если они пустые, разговор всё равно открывает Дед Мороз.</p>
+          <p class="muted">Модель слушает и говорит сразу, через микрофон и динамики. Нужны наушники: иначе она слышит сама себя.</p>
           <div class="fields" id="talk-options"></div>
           <details class="more">
-            <summary>More options</summary>
+            <summary>Ещё</summary>
             <div class="fields" id="talk-more"></div>
           </details>
         </form>
         <details class="voice-maker" id="talk-voice-maker" hidden>
-          <summary>Make a voice from a recording</summary>
+          <summary>Голос из записи</summary>
           <form id="talk-voice-form" novalidate>
-            <p class="muted">Up to a few minutes of one speaker, without music or noise, whose voice you have the right to
-              use. The voice lasts while the model stays loaded.</p>
+            <p class="muted">До нескольких минут одного голоса, без музыки и шума, если эту запись можно использовать.
+              Голос живёт, пока модель загружена.</p>
             <div class="audio-slot" id="talk-voice-audio"></div>
             <div class="field">
-              <label for="talk-voice-name">Name of the voice</label>
+              <label for="talk-voice-name">Имя голоса</label>
               <input id="talk-voice-name" required autocomplete="off" spellcheck="false" aria-describedby="talk-voice-error">
             </div>
             <div class="actions">
-              <button type="submit" class="primary" id="talk-voice-add">Add the voice</button>
+              <button type="submit" class="primary" id="talk-voice-add">Добавить голос</button>
               <p class="status" id="talk-voice-status" role="status"></p>
             </div>
             <p class="error" id="talk-voice-error" role="alert" hidden></p>
@@ -159,7 +173,7 @@
       <div class="talk-stage" id="talk-stage" hidden>
         <p class="talk-title"><span class="talk-orb" aria-hidden="true"></span><span class="talk-model-name"></span></p>
         <div class="talk-lane talk-you">
-          <div class="talk-who"><span class="talk-orb" aria-hidden="true"></span><span>You</span></div>
+          <div class="talk-who"><span class="talk-orb" aria-hidden="true"></span><span>Вы</span></div>
           <div class="talk-band"><canvas aria-hidden="true"></canvas></div>
         </div>
         <div class="talk-lane talk-model">
@@ -169,7 +183,7 @@
         <div class="talk-text" aria-live="polite"></div>
       </div>
       <div class="actions">
-        <button type="button" class="primary" id="talk-start" disabled>Start talking</button>
+        <button type="button" class="primary" id="talk-start" disabled>Начать разговор</button>
         <span class="recording-dot" id="talk-dot" aria-hidden="true" hidden></span>
         <p class="status" id="talk-status" role="status"></p>
       </div>
@@ -188,13 +202,13 @@
       <div class="picker-progress" hidden>
         <progress max="1"></progress>
         <span class="picker-progress-text" role="status"></span>
-        <button type="button" class="picker-cancel">Cancel</button>
+        <button type="button" class="picker-cancel">Отмена</button>
       </div>
       <p class="error" role="alert" hidden></p>
       <dialog class="picker-dialog">
         <div class="dialog-head">
           <h3></h3>
-          <button type="button" class="icon-button dialog-close" aria-label="Close">
+          <button type="button" class="icon-button dialog-close" aria-label="Закрыть">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
           </button>
         </div>
@@ -207,15 +221,15 @@
   <template id="transcript-view">
     <section class="result transcript" hidden>
       <div class="transcript-head">
-        <h3>Text</h3>
-        <button type="button" class="transcript-copy">Copy</button>
+        <h3>Текст</h3>
+        <button type="button" class="transcript-copy">Копировать</button>
       </div>
       <p class="transcript-text"></p>
       <p class="meta"></p>
       <details class="segments" hidden>
         <summary></summary>
         <table>
-          <thead><tr><th scope="col">Start</th><th scope="col">End</th><th scope="col">Text</th></tr></thead>
+          <thead><tr><th scope="col">Начало</th><th scope="col">Конец</th><th scope="col">Текст</th></tr></thead>
           <tbody></tbody>
         </table>
       </details>
@@ -225,7 +239,7 @@
   <template id="model-item">
     <li class="model">
       <div class="model-text">
-        <p class="model-head"><span class="model-name"></span><span class="badge in-use" hidden>In use</span></p>
+        <p class="model-head"><span class="model-name"></span><span class="badge in-use" hidden>В работе</span></p>
         <p class="model-meta"></p>
         <div class="model-languages"></div>
       </div>
@@ -236,7 +250,7 @@
   <template id="audio-input">
     <div class="audio-input">
       <div class="drop">
-        <p class="drop-empty">Drop an audio file here, or</p>
+        <p class="drop-empty">Перетащите аудио сюда или</p>
         <div class="drop-chosen" hidden>
           <audio class="audio-preview" controls preload="metadata"></audio>
           <p class="audio-name"></p>
@@ -246,9 +260,9 @@
           <span class="recording-time" role="status"></span>
         </div>
         <div class="actions">
-          <button type="button" class="audio-choose">Choose a file</button>
-          <button type="button" class="audio-record" aria-pressed="false">Record</button>
-          <button type="button" class="audio-remove" hidden>Remove</button>
+          <button type="button" class="audio-choose">Выбрать файл</button>
+          <button type="button" class="audio-record" aria-pressed="false">Записать</button>
+          <button type="button" class="audio-remove" hidden>Убрать</button>
         </div>
         <input type="file" class="audio-file" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg,.opus,.webm" hidden>
       </div>

@@ -142,7 +142,7 @@ export class AudioInput {
     this.chosen.hidden = state !== 'chosen';
     this.recordingView.hidden = state !== 'recording';
     this.remove.hidden = state !== 'chosen';
-    this.choose.textContent = state === 'chosen' ? 'Another file' : 'Choose a file';
+    this.choose.textContent = state === 'chosen' ? 'Другой файл' : 'Выбрать файл';
     this.choose.disabled = state === 'recording';
     this.drop.dataset.state = state;
   }
@@ -162,18 +162,18 @@ export class AudioInput {
     try {
       await recorder.start();
     } catch (e) {
-      this.fail(e.name === 'NotAllowedError' ? 'The browser was not allowed to use the microphone.' : e.message);
+      this.fail(e.name === 'NotAllowedError' ? 'Браузер не пустил к микрофону.' : e.message);
       return;
     }
     this.#recorder = recorder;
     this.#recording = new RecordingFile(recorder.rate);
     this.record.setAttribute('aria-pressed', 'true');
-    this.record.textContent = 'Stop recording';
+    this.record.textContent = 'Остановить запись';
     this.#show('recording');
     this.changed();
     const tick = () => {
       this.#recording.append(recorder.take());
-      this.recordingTime.textContent = `Recording, ${seconds(this.#recording.seconds)}`;
+      this.recordingTime.textContent = `Запись, ${seconds(this.#recording.seconds)}`;
     };
     tick();
     this.#ticking = setInterval(tick, TICK_MS);
@@ -184,7 +184,7 @@ export class AudioInput {
     const recorder = this.#recorder;
     this.#recorder = null;
     this.record.setAttribute('aria-pressed', 'false');
-    this.record.textContent = 'Record';
+    this.record.textContent = 'Записать';
     this.#recording.append(await recorder.stop());
     const recording = this.#recording;
     this.#recording = null;

@@ -34,13 +34,13 @@ export class TranscriptView {
     this.copy.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(this.text.textContent);
-        this.copy.textContent = 'Copied';
+        this.copy.textContent = 'Скопировано';
       } catch {
         // A browser that keeps the clipboard from the page still lets the user copy the text, selected for them.
         getSelection().selectAllChildren(this.text);
-        this.copy.textContent = 'Selected; copy it';
+        this.copy.textContent = 'Выделено, скопируйте';
       }
-      setTimeout(() => (this.copy.textContent = 'Copy'), 2000);
+      setTimeout(() => (this.copy.textContent = 'Копировать'), 2000);
     });
   }
 
@@ -57,14 +57,14 @@ export class TranscriptView {
       rest.textContent = join(transcript.text, provisional).slice(transcript.text.length);
       this.text.append(rest);
     }
-    if (!transcript.text && !provisional) this.text.textContent = done ? '(no speech)' : '…';
+    if (!transcript.text && !provisional) this.text.textContent = done ? '(речи нет)' : '…';
     this.copy.hidden = !done || !transcript.text;
     const meta = [];
     if (transcript.languages.length) meta.push(transcript.languages.map(languageName).join(', '));
-    if (transcript.seconds) meta.push(`${length(transcript.seconds)} of audio${took === null ? '' : ` in ${length(took)}`}`);
-    if (live) meta.push('transcribed as it was said');
+    if (transcript.seconds) meta.push(`${length(transcript.seconds)} звука${took === null ? '' : `, за ${length(took)}`}`);
+    if (live) meta.push('разобрано на ходу');
     meta.push(model.name);
-    if (transcript.stop === 'model_limit') meta.push('a piece stopped at the most text the model writes');
+    if (transcript.stop === 'model_limit') meta.push('кусок оборвался на пределе текста модели');
     this.meta.textContent = meta.join(' · ');
     const rows = this.segments.querySelector('tbody');
     rows.replaceChildren();
@@ -75,7 +75,7 @@ export class TranscriptView {
       row.insertCell().textContent = segment.text;
     }
     const count = rows.rows.length;
-    this.segments.querySelector('summary').textContent = `${count} segment${count === 1 ? '' : 's'} with their times`;
+    this.segments.querySelector('summary').textContent = count === 1 ? '1 отрезок со временем' : `${count} отрезков со временем`;
     this.segments.hidden = rows.rows.length === 0;
   }
 }

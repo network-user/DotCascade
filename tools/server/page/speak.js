@@ -13,8 +13,8 @@ import { Waveform } from './waveform.js';
 const $ = (id) => document.getElementById(id);
 
 const STOPS = {
-  max_seconds: 'stopped at max seconds',
-  model_limit: 'stopped at the longest speech the model makes',
+  max_seconds: 'остановлено по лимиту секунд',
+  model_limit: 'остановлено на самой длинной речи модели',
 };
 
 function clock(seconds) {
@@ -111,7 +111,7 @@ export class SpeakPanel {
     const player = this.#player;
     this.#waveform.update(player.chunks, player.duration, player.position);
     $('speech-time').textContent = `${clock(player.position)} / ${clock(player.duration)}`;
-    $('speech-play').setAttribute('aria-label', player.playing ? 'Pause' : 'Play');
+    $('speech-play').setAttribute('aria-label', player.playing ? 'Пауза' : 'Слушать');
     $('speech-play').classList.toggle('playing', player.playing);
   }
 
@@ -128,7 +128,7 @@ export class SpeakPanel {
     $('speak-start').hidden = true;
     $('speak-stop').hidden = false;
     $('speech-result').hidden = true;
-    this.#status('Starting');
+    this.#status('Старт');
     const model = this.#held.model.name;
     const started = performance.now();
     let firstAudio = 0;
@@ -144,7 +144,7 @@ export class SpeakPanel {
             this.#setResultEnabled(false);
           }
           this.#player.push(event.samples);
-          this.#status('Speaking');
+          this.#status('Говорит');
           this.#animate();
         } else {
           done = event;
@@ -159,11 +159,11 @@ export class SpeakPanel {
       this.#status('');
     }
     if (!firstAudio) return;
-    const parts = [model, `time to first audio ${((firstAudio - started) / 1000).toFixed(2)} s`,
-      `made in ${((performance.now() - started) / 1000).toFixed(2)} s`];
-    if (done) parts.push(`seed ${done.seed}`);
+    const parts = [model, `до первого звука ${((firstAudio - started) / 1000).toFixed(2)} с`,
+      `готово за ${((performance.now() - started) / 1000).toFixed(2)} с`];
+    if (done) parts.push(`зерно ${done.seed}`);
     if (done && STOPS[done.stop]) parts.push(STOPS[done.stop]);
-    if (!done) parts.push('stopped before its end');
+    if (!done) parts.push('остановлено раньше конца');
     $('speech-meta').textContent = parts.join(' · ');
     this.#setResultEnabled(true);
     this.#animate();
@@ -189,12 +189,12 @@ export class SpeakPanel {
       return fail('Name the voice, so that you can choose it.');
     }
     $('voice-add').disabled = true;
-    $('voice-status').textContent = 'Making the voice';
+    $('voice-status').textContent = 'Собираю голос';
     try {
       const recording = await this.#voice.wav(this.#held.model.sample_rate);
       this.show(await api.addVoice(name.value.trim(), recording));
       this.#options.select('voice', name.value.trim());
-      $('voice-status').textContent = `Added ${name.value.trim()}, chosen above.`;
+      $('voice-status').textContent = `Добавлен ${name.value.trim()}, он уже выбран выше.`;
       name.value = '';
     } catch (e) {
       $('voice-status').textContent = '';

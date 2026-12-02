@@ -60,8 +60,8 @@ export class TranscribePanel {
   showDetection(held) {
     this.#detection = held;
     $('transcribe-detection-hint').textContent = held
-      ? 'The audio is transcribed a region at a time, where someone speaks.'
-      : `Without one, audio up to ${MAX_WHOLE_SECONDS} s is transcribed whole; longer audio needs one, such as silero-vad.`;
+      ? 'Запись разбирается по кускам, там, где кто-то говорит.'
+      : `Без неё звук до ${MAX_WHOLE_SECONDS} с разбирается целиком. Более длинному нужна модель, например silero-vad.`;
   }
 
   /** Takes audio from elsewhere on the page, the speak panel's speech. */
@@ -73,7 +73,7 @@ export class TranscribePanel {
   #ready() {
     const start = $('transcribe-start');
     start.disabled = !this.#held || !this.#audio.given || this.#controller !== null || this.#audio.recording;
-    start.title = !this.#held ? 'Choose a model first' : !this.#audio.given ? 'Give the audio first' : '';
+    start.title = !this.#held ? 'Сначала выберите модель' : !this.#audio.given ? 'Сначала дайте запись' : '';
     $('transcribe-stop').hidden = this.#controller === null;
   }
 

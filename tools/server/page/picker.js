@@ -7,20 +7,20 @@ import * as api from './api.js';
 import { languageList, languageNames, startPhrase } from './languages.js';
 
 const TITLES = {
-  synthesis: 'Models to speak with',
-  recognition: 'Models to transcribe with',
-  detection: 'Models to find speech with',
-  dialogue: 'Models to talk with',
+  synthesis: 'Модели, которые говорят',
+  recognition: 'Модели, которые разбирают речь',
+  detection: 'Модели, которые находят речь',
+  dialogue: 'Модели для разговора',
 };
 const ROLES = {
-  synthesis: 'Model to speak with',
-  recognition: 'Model to transcribe with',
-  detection: 'Model to find speech with',
-  dialogue: 'Model to talk with',
+  synthesis: 'Модель голоса',
+  recognition: 'Модель распознавания',
+  detection: 'Модель тишины',
+  dialogue: 'Модель разговора',
 };
-const LABELS = { synthesis: 'Speak with', recognition: 'Transcribe with', detection: 'Find speech with', dialogue: 'Talk with' };
+const LABELS = { synthesis: 'Голос', recognition: 'Распознавание', detection: 'Где речь', dialogue: 'Разговор' };
 /** What the button says while the task has no model: a panel can work without a detection model. */
-const NONE = { synthesis: 'Choose a model', recognition: 'Choose a model', detection: 'None', dialogue: 'Choose a model' };
+const NONE = { synthesis: 'Выберите модель', recognition: 'Выберите модель', detection: 'Нет', dialogue: 'Выберите модель' };
 
 function gigabytes(bytes) {
   return `${(bytes / 1e9).toFixed(2)} GB`;
@@ -90,14 +90,14 @@ export class ModelPicker {
     const { held, replacing } = state[this.#task];
     if (held) {
       this.name.textContent = held.name ?? held.path.split(/[\\/]/).pop();
-      this.size.textContent = held.name ? gigabytes(held.model.file_bytes) : 'given on the command line';
+      this.size.textContent = held.name ? gigabytes(held.model.file_bytes) : 'задана при запуске';
     } else {
       this.name.textContent = NONE[this.#task];
       this.size.textContent = '';
     }
     this.button.classList.toggle('empty', !held);
-    this.button.setAttribute('aria-label', `${ROLES[this.#task]}: ${held ? `${this.name.textContent}, ${this.size.textContent}` : 'none'}. Choose one`);
-    if (!this.busy && replacing) this.#showProgress(`Loading ${replacing}`, null, false);
+    this.button.setAttribute('aria-label', `${ROLES[this.#task]}: ${held ? `${this.name.textContent}, ${this.size.textContent}` : 'нет'}. Выбрать`);
+    if (!this.busy && replacing) this.#showProgress(`Загрузка ${replacing}`, null, false);
     else if (!this.busy) this.progressRow.hidden = true;
     this.#fillList();
   }
@@ -110,7 +110,7 @@ export class ModelPicker {
       if (model.task !== this.#task) continue;
       for (const file of model.files) this.list.append(this.#item(model, file, held, replacing));
     }
-    this.foot.textContent = `Fetched into ${shortPath(catalog.directory)}`;
+    this.foot.textContent = `Скачано в ${shortPath(catalog.directory)}`;
     this.foot.title = catalog.directory;
   }
 
@@ -121,7 +121,7 @@ export class ModelPicker {
     const inUse = held?.name === name;
     $('.model-name').textContent = name;
     $('.in-use').hidden = !inUse;
-    const fetched = file.fetched ? 'fetched' : file.partial ? `${megabytes(file.partial)} of it fetched` : 'not fetched yet';
+    const fetched = file.fetched ? 'уже здесь' : file.partial ? `скачано ${megabytes(file.partial)}` : 'ещё не скачана';
     $('.model-meta').textContent = `${gigabytes(file.size)}, ${fetched}`;
     const languages = $('.model-languages');
     // The file a name alone fetches is the one to start with, not the model's other types.
@@ -129,7 +129,7 @@ export class ModelPicker {
     if (start.length) {
       const badge = document.createElement('p');
       badge.className = 'badge start';
-      badge.textContent = `Start here for ${startPhrase(start)}`;
+      badge.textContent = `С этой начать: ${startPhrase(start)}`;
       badge.title = languageNames(start).join(', ');
       languages.append(badge);
     }
@@ -142,9 +142,9 @@ export class ModelPicker {
       use.remove();
       return item;
     }
-    use.textContent = file.fetched ? 'Use' : file.partial ? 'Resume and use' : 'Fetch and use';
+    use.textContent = file.fetched ? 'Взять' : file.partial ? 'Докачать и взять' : 'Скачать и взять';
     use.setAttribute('aria-label', `${use.textContent} ${name}`);
-    if (!file.fetched) use.title = `Fetches ${gigabytes(file.size - file.partial)} from Hugging Face`;
+    if (!file.fetched) use.title = `Скачает ${gigabytes(file.size - file.partial)} с Hugging Face`;
     use.disabled = this.busy || replacing !== null;
     use.addEventListener('click', () => {
       this.dialog.close();
@@ -167,15 +167,15 @@ export class ModelPicker {
     this.error.hidden = true;
     this.button.disabled = true;
     this.cancel.onclick = () => controller.abort();
-    this.#showProgress(`Starting ${name}`, null, true);
+    this.#showProgress(`Старт ${name}`, null, true);
     try {
       for await (const event of api.load(name, controller.signal)) {
         if (event.type === 'fetch') {
-          this.#showProgress(`Fetching ${name}: ${megabytes(event.done)} of ${megabytes(event.total)}`, event.done / event.total, true);
+          this.#showProgress(`Скачивание ${name}: ${megabytes(event.done)} из ${megabytes(event.total)}`, event.done / event.total, true);
         } else if (event.type === 'note') {
           this.#showProgress(event.message, null, true);
         } else if (event.type === 'load') {
-          this.#showProgress(`Loading ${name}`, null, false);
+          this.#showProgress(`Загрузка ${name}`, null, false);
         } else if (event.type === 'loaded') {
           this.loaded(event.held);
         }

@@ -91,11 +91,11 @@ export class LivePanel {
   /** The button starts once there are both models, stops while listening, and waits while the last words are transcribed. */
   #ready() {
     const button = $('live-start');
-    button.textContent = this.#recorder ? 'Stop' : 'Start';
+    button.textContent = this.#recorder ? 'Стоп' : 'Начать';
     button.classList.toggle('primary', !this.#recorder);
     button.classList.toggle('stop', this.#recorder !== null);
     button.disabled = !this.#held || !this.#detection || this.#starting !== null || (this.#live !== null && !this.#recorder);
-    button.title = !this.#held ? 'Choose a model first' : !this.#detection ? 'Choose a detection model first' : '';
+    button.title = !this.#held ? 'Сначала выберите модель' : !this.#detection ? 'Сначала выберите модель тишины' : '';
     $('live-dot').hidden = !this.#recorder;
   }
 
