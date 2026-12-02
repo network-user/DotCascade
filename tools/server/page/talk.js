@@ -95,6 +95,7 @@ export class TalkPanel {
       this.#addVoice();
     });
     $('ded-voice').addEventListener('change', () => this.#showVoiceHint());
+    this.#mountAsr();
     $('ded-preset').addEventListener('change', () => this.#applyPreset());
     void this.#loadCallSetup();
     this.#ready();
@@ -174,6 +175,7 @@ export class TalkPanel {
 
   async #loadCallSetup() {
     await this.#loadVoices();
+    await this.#loadAsrModels();
     await this.#loadPresets();
     this.#applyPreset();
   }
@@ -254,6 +256,124 @@ export class TalkPanel {
     $('ded-voice-hint').textContent = option?.dataset.hint || '';
   }
 
+  /** Recognition models live next to the voice. A custom GigaAM checkpoint is added from the same form. */
+  #mountAsr() {
+    const voiceField = $('ded-voice')?.closest('.field');
+    const host = $('talk-cascade');
+    if (!voiceField || !host || $('ded-asr')) return;
+    const field = document.createElement('div');
+    field.className = 'field wide';
+    field.innerHTML = [
+      '<label for="ded-asr">Распознавание</label>',
+      '<select id="ded-asr" aria-describedby="ded-asr-hint"></select>',
+      '<p class="hint" id="ded-asr-hint"></p>',
+    ].join('');
+    voiceField.insertAdjacentElement('afterend', field);
+    const details = document.createElement('details');
+    details.className = 'more';
+    details.innerHTML = [
+      '<summary>Своя модель распознавания</summary>',
+      '<div class="fields">',
+      '<div class="field"><label for="ded-asr-label">Название</label>',
+      '<input id="ded-asr-label" maxlength="80" placeholder="Моя GigaAM"></div>',
+      '<div class="field wide"><label for="ded-asr-model">Имя или файл .ckpt</label>',
+      '<input id="ded-asr-model" maxlength="500" spellcheck="false" placeholder="v3_e2e_rnnt или C:\\models\\my.ckpt"></div>',
+      '<div class="field"><label for="ded-asr-language">Язык</label>',
+      '<input id="ded-asr-language" maxlength="16" value="ru" placeholder="ru"></div>',
+      '<div class="field"><label for="ded-asr-head">Текст</label>',
+      '<select id="ded-asr-head"><option value="e2e">С пунктуацией</option>',
+      '<option value="raw">Как слышно</option></select></div>',
+      '</div>',
+      '<div class="actions">',
+      '<button type="button" id="ded-asr-add">Добавить</button>',
+      '<button type="button" id="ded-asr-remove">Убрать из списка</button>',
+      '</div>',
+      '<p class="hint">Официальное имя GigaAM или свой .ckpt после дообучения. ssl, emo и vad текст не пишут.</p>',
+      '<p class="error" id="ded-asr-error" role="alert" hidden></p>',
+    ].join('');
+    host.append(details);
+    $('ded-asr').addEventListener('change', () => this.#showAsrHint());
+    $('ded-asr-add').addEventListener('click', () => void this.#addAsr());
+    $('ded-asr-remove').addEventListener('click', () => void this.#removeAsr());
+  }
+
+  async #loadAsrModels(prefer) {
+    const select = $('ded-asr');
+    if (!select) return;
+    const keep = prefer || select.value;
+    try {
+      const res = await fetch('/api/asr-models');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      select.replaceChildren();
+      for (const model of data.models || []) {
+        const option = document.createElement('option');
+        option.value = model.id;
+        option.textContent = model.label || model.id;
+        option.dataset.hint = model.hint || '';
+        option.dataset.removable = model.removable || 'false';
+        select.append(option);
+      }
+      const chosen = [...select.options].some((option) => option.value === keep) ? keep : data.default;
+      if ([...select.options].some((option) => option.value === chosen)) select.value = chosen;
+      this.#showAsrHint();
+    } catch (e) {
+      $('ded-asr-hint').textContent = e.message || 'Не удалось загрузить распознавание';
+    }
+  }
+
+  #showAsrHint() {
+    const option = $('ded-asr')?.selectedOptions[0];
+    $('ded-asr-hint').textContent = option?.dataset.hint || '';
+    const remove = $('ded-asr-remove');
+    if (remove) remove.hidden = option?.dataset.removable !== 'true';
+  }
+
+  async #addAsr() {
+    const error = $('ded-asr-error');
+    error.hidden = true;
+    try {
+      const res = await fetch('/api/asr-models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          label: $('ded-asr-label').value,
+          model: $('ded-asr-model').value,
+          language: $('ded-asr-language').value,
+          head: $('ded-asr-head').value,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      $('ded-asr-label').value = '';
+      $('ded-asr-model').value = '';
+      await this.#loadAsrModels(data.model?.id);
+    } catch (e) {
+      error.textContent = e.message || 'Не удалось добавить модель';
+      error.hidden = false;
+    }
+  }
+
+  async #removeAsr() {
+    const id = $('ded-asr')?.value;
+    const error = $('ded-asr-error');
+    error.hidden = true;
+    if (!id) return;
+    try {
+      const res = await fetch('/api/asr-models/remove', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      await this.#loadAsrModels(data.default);
+    } catch (e) {
+      error.textContent = e.message || 'Не удалось убрать модель';
+      error.hidden = false;
+    }
+  }
+
   async #start() {
     if (this.#mode() === 'haru') {
       await this.#startHaru();
@@ -280,6 +400,7 @@ export class TalkPanel {
       voice: $('ded-voice').value,
       preset: preset?.id || 'ded-moroz',
       speaker,
+      asr: $('ded-asr')?.value || '',
     });
     this.#ready();
     try {

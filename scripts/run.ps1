@@ -121,6 +121,13 @@ try {
     Wait-Http -Url "http://127.0.0.1:8092/health" -Name "llama-server CPU"
 }
 
+Write-Host "GigaAM..."
+& $python -c "import gigaam"
+if ($LASTEXITCODE -ne 0) {
+    & $python -m pip install -r (Join-Path $root "app\requirements.txt")
+    if ($LASTEXITCODE -ne 0) { throw "gigaam install failed" }
+}
+
 Write-Host "Page: http://127.0.0.1:8765/"
 try {
     & $python (Join-Path $root "app\server.py")

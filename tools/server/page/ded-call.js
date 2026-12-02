@@ -92,7 +92,7 @@ export class DedCall {
   }
 
   /** Opens a session, plays its greeting once, then listens. Phrases go to /api/turn/stream. */
-  async start({ name, facts, gift, voice, preset, speaker }) {
+  async start({ name, facts, gift, voice, preset, speaker, asr }) {
     if (this.#running) return;
     this.#speaker = speaker || 'Дед Мороз';
     const gen = ++this.#callGen;
@@ -102,7 +102,7 @@ export class DedCall {
     try {
       this.#ensurePlay();
       const micPromise = this.#startMic(gen);
-      const sessionPromise = this.#openSession({ name, facts, gift, voice, preset }, this.#life.signal);
+      const sessionPromise = this.#openSession({ name, facts, gift, voice, preset, asr }, this.#life.signal);
       const [micR, sessionR] = await Promise.allSettled([micPromise, sessionPromise]);
       if (!this.#owns(gen)) return;
       if (micR.status === 'rejected' || sessionR.status === 'rejected' || micR.value !== true) {
@@ -147,6 +147,7 @@ export class DedCall {
         gift: fields.gift,
         voice: fields.voice,
         preset: fields.preset || 'ded-moroz',
+        asr: fields.asr || '',
         prepare_greeting: true,
       }),
       signal,
