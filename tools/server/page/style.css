@@ -478,6 +478,22 @@ textarea {
   background: var(--surface);
 }
 
+/* The closed control keeps the page colors. The popup is light, so Windows does not draw
+   light text on a light list and the open selector does not look empty. */
+select {
+  color-scheme: light;
+}
+
+select option,
+select optgroup {
+  background-color: #fffdf8;
+  color: #1c2430;
+}
+
+.field-note {
+  grid-column: 1 / -1;
+}
+
 input:disabled,
 select:disabled,
 textarea:disabled {

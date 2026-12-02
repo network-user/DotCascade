@@ -31,7 +31,7 @@ const live = new LivePanel((busy) => tabs.busy('live', busy));
 const talk = new TalkPanel((busy) => tabs.busy('talk', busy));
 const panels = {
   synthesis: [speak],
-  recognition: [transcribe, live],
+  recognition: [transcribe, live, { show: (held) => talk.showRecognition(held) }],
   detection: [{ show: (held) => transcribe.showDetection(held) }, { show: (held) => live.showDetection(held) }],
   dialogue: [talk],
 };

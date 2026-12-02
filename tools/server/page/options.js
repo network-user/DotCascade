@@ -35,9 +35,9 @@ function range(option) {
   const hasLow = low !== undefined && Math.abs(low) < UNBOUNDED;
   const hasHigh = high !== undefined && Math.abs(high) < UNBOUNDED;
   const above = option.exclusive_minimum !== undefined;
-  if (hasLow && hasHigh) return above ? `above ${low}, up to ${high}` : `${low} to ${high}`;
-  if (hasLow) return above ? `above ${low}` : `${low} or more`;
-  if (hasHigh) return `up to ${high}`;
+  if (hasLow && hasHigh) return above ? `больше ${low}, до ${high}` : `от ${low} до ${high}`;
+  if (hasLow) return above ? `больше ${low}` : `от ${low} и больше`;
+  if (hasHigh) return `до ${high}`;
   return '';
 }
 
@@ -108,6 +108,7 @@ export class OptionForm {
       element.classList.add('check');
     } else if (option.name === 'voice') {
       input = this.#voices(option, info, help);
+      element.classList.add('wide');
     } else if (option.choices) {
       input = document.createElement('select');
       if (!option.required) input.append(new Option(option.default !== undefined ? `Как у модели (${this.#choiceText(option, option.default)})` : 'Как у модели', ''));
@@ -115,6 +116,7 @@ export class OptionForm {
         input.append(new Option(this.#choiceText(option, option.own), option.own));
       }
       for (const choice of option.choices) input.append(new Option(this.#choiceText(option, choice), choice));
+      if (option.name === 'language') element.classList.add('wide');
     } else if (option.type === 'int' || option.type === 'float') {
       input = document.createElement('input');
       input.type = 'number';
@@ -164,6 +166,11 @@ export class OptionForm {
     }
     // The description says what the name does not: the voice's character, and its gender where the model gives one.
     const describe = () => {
+      const fromCatalog = select.selectedOptions[0]?.dataset.hint;
+      if (fromCatalog) {
+        help.textContent = fromCatalog;
+        return;
+      }
       const voice = voices.get(select.value);
       const none = option.choices.length === 0 && info.voice_recordings ? 'Соберите его из записи ниже.' : '';
       help.textContent = voice ? voice.description || voice.gender : none;
@@ -177,7 +184,34 @@ export class OptionForm {
     this.#voiceChosen = option.server === true;
     describe();
     this.voices = voices;
+    // The call's catalog names the same speakers. Use those labels here, so the two tabs read alike.
+    void this.#useCatalogLabels(select, help, describe);
     return select;
+  }
+
+  async #useCatalogLabels(select, help, describe) {
+    try {
+      const res = await fetch('/api/voices');
+      if (!res.ok) return;
+      const data = await res.json();
+      const bySpeaker = new Map();
+      for (const voice of data.voices || []) {
+        if (typeof voice.id === 'string' && voice.id.startsWith('qwen:')) {
+          bySpeaker.set(voice.id.slice('qwen:'.length), voice);
+        }
+      }
+      for (const option of select.options) {
+        const voice = bySpeaker.get(option.value);
+        if (!voice) continue;
+        option.textContent = voice.label;
+        option.dataset.hint = voice.hint || '';
+      }
+      const chosen = bySpeaker.get(select.value);
+      if (chosen?.hint) help.textContent = chosen.hint;
+      else describe();
+    } catch {
+      // The model's own names stay when the call catalog is not on this server.
+    }
   }
 
   /**

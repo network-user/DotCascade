@@ -6,6 +6,7 @@ import io
 import json
 import os
 import struct
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -14,44 +15,53 @@ BASE_URL = "http://127.0.0.1:8091"
 TIMEOUT_SECONDS = 300
 
 DEFAULT_VOICE = "uncle_fu"
-# Модель выбирает взрослый на форме, до звонка. id -> движок и диктор.
-VOICES = (
-    {
-        "id": "silero:eugene",
-        "label": "Silero, Евгений",
-        "hint": "Русский мужской голос на процессоре. Видеокарту не занимает.",
+# Группы в форме звонка. Qwen — те же девять дикторов, что вкладка «Сказать»
+# берёт из загруженной модели. Silero живёт только здесь: на процессоре.
+SILERO_GROUP = "Silero, на процессоре"
+QWEN_GROUP = "Qwen, те же, что во вкладке «Сказать»"
+
+def _silero(speaker: str, name: str, hint: str) -> dict[str, str]:
+    return {
+        "id": f"silero:{speaker}",
+        "label": f"{speaker}, {name}",
+        "hint": hint,
+        "group": SILERO_GROUP,
         "backend": "silero",
-        "speaker": "eugene",
-    },
-    {
-        "id": "silero:aidar",
-        "label": "Silero, Айдар",
-        "hint": "Второй русский мужской голос того же движка, тоже на процессоре.",
-        "backend": "silero",
-        "speaker": "aidar",
-    },
-    {
-        "id": "silero:kseniya",
-        "label": "Silero, Ксения",
-        "hint": "Русский женский голос на процессоре. Видеокарту не занимает.",
-        "backend": "silero",
-        "speaker": "kseniya",
-    },
-    {
-        "id": "silero:baya",
-        "label": "Silero, Бая",
-        "hint": "Другой русский женский голос того же движка, тоже на процессоре.",
-        "backend": "silero",
-        "speaker": "baya",
-    },
-    {
-        "id": "qwen:uncle_fu",
-        "label": "Qwen, uncle_fu",
-        "hint": "Низкий голос на видеокарте. Тембр закреплён и не меняется от фразы к фразе.",
+        "speaker": speaker,
+    }
+
+def _qwen(speaker: str, gloss: str, native: str) -> dict[str, str]:
+    return {
+        "id": f"qwen:{speaker}",
+        "label": f"{speaker}, {gloss}",
+        "hint": (
+            f"Тот же {speaker}, что во вкладке «Сказать». "
+            f"В звонке говорит по-русски, считает видеокарта. Тембр {native}."
+        ),
+        "group": QWEN_GROUP,
         "backend": "qwen",
-        "speaker": "uncle_fu",
-    },
+        "speaker": speaker,
+    }
+
+# Порядок Qwen как на вкладке «Сказать»: язык тембра по-русски, внутри языка как в модели.
+VOICES = (
+    _silero("eugene", "Евгений", "Русский мужской. Считает процессор, видеокарту не занимает."),
+    _silero("aidar", "Айдар", "Второй русский мужской того же движка, тоже на процессоре."),
+    _silero("kseniya", "Ксения", "Русский женский. Считает процессор, видеокарту не занимает."),
+    _silero("baya", "Бая", "Другой русский женский того же движка, тоже на процессоре."),
+    _silero("xenia", "русский женский", "Ещё один русский женский голос Silero, на процессоре."),
+    _qwen("aiden", "солнечный американский мужской", "английский"),
+    _qwen("ryan", "энергичный мужской", "английский"),
+    _qwen("dylan", "молодой пекинский мужской", "китайский"),
+    _qwen("eric", "живой чэндуский мужской", "китайский"),
+    _qwen("serena", "тёплый молодой женский", "китайский"),
+    _qwen("uncle_fu", "низкий взрослый мужской", "китайский"),
+    _qwen("vivian", "яркий молодой женский", "китайский"),
+    _qwen("sohee", "тёплый корейский женский", "корейский"),
+    _qwen("ono_anna", "игривый японский женский", "японский"),
 )
+_VOICE_CACHE: tuple[float, list[dict[str, str]]] | None = None
+_VOICE_CACHE_SECONDS = 30
 # Одно зерно на все реплики Qwen: без него каждый ответ заново бросает тембр.
 VOICE_SEED = 120758
 TTS_TEMPERATURE = 0.6
@@ -76,13 +86,58 @@ class SpeechError(RuntimeError):
     """speech-сервер недоступен или вернул ошибку."""
 
 def voice_catalog() -> list[dict[str, str]]:
-    """Список для формы: id, подпись и короткая подсказка."""
-    return [{"id": item["id"], "label": item["label"], "hint": item["hint"]} for item in VOICES]
+    """Список для формы: id, подпись, группа и короткая подсказка."""
+    return [
+        {"id": item["id"], "label": item["label"], "hint": item["hint"], "group": item["group"]}
+        for item in _all_voices()
+    ]
+
+def _all_voices() -> list[dict[str, str]]:
+    """Свой список плюс дикторы загруженной модели, которых в нём ещё нет."""
+    global _VOICE_CACHE
+    now = time.monotonic()
+    if _VOICE_CACHE is not None and now - _VOICE_CACHE[0] < _VOICE_CACHE_SECONDS:
+        return _VOICE_CACHE[1]
+    merged = [dict(item) for item in VOICES]
+    known = {item["id"] for item in merged}
+    for extra in _remote_qwen_voices():
+        if extra["id"] not in known:
+            merged.append(extra)
+            known.add(extra["id"])
+    _VOICE_CACHE = (now, merged)
+    return merged
+
+def _remote_qwen_voices() -> list[dict[str, str]]:
+    """Дикторы модели, которую speech.cpp уже держит. Пусто, если сервер не ответил."""
+    try:
+        request = urllib.request.Request(BASE_URL + "/speech/models")
+        with urllib.request.urlopen(request, timeout=2) as response:
+            held = json.load(response).get("synthesis", {}).get("held") or {}
+    except (OSError, urllib.error.URLError, json.JSONDecodeError, TimeoutError, ValueError):
+        return []
+    rows = []
+    for voice in (held.get("model") or {}).get("voices") or []:
+        if not isinstance(voice, dict):
+            continue
+        name = voice.get("name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        name = name.strip()
+        gloss = voice.get("description") or voice.get("gender") or "голос модели"
+        rows.append({
+            "id": f"qwen:{name}",
+            "label": f"{name}, {gloss}",
+            "hint": f"Тот же {name}, что во вкладке «Сказать». В звонке говорит по-русски.",
+            "group": QWEN_GROUP,
+            "backend": "qwen",
+            "speaker": name,
+        })
+    return rows
 
 def resolve_voice(voice_id: str | None) -> dict:
     """id с формы или, если его нет, запас из DOTMOROZ_TTS."""
     if voice_id:
-        for item in VOICES:
+        for item in _all_voices():
             if item["id"] == voice_id:
                 return item
         raise ValueError(f"Неизвестная модель голоса: {voice_id}")

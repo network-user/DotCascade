@@ -74,6 +74,7 @@ export class TalkPanel {
   /** A Haru hang-up still waiting for the server, so a second click does not start another call. */
   #closing = false;
   #presets = [];
+  #recognitionName = '';
 
   /** `busy(running)` follows the start and the end of each conversation, which the panel's tab shows. */
   constructor(busy) {
@@ -95,7 +96,12 @@ export class TalkPanel {
       this.#addVoice();
     });
     $('ded-voice').addEventListener('change', () => this.#showVoiceHint());
-    this.#mountAsr();
+    $('ded-asr').addEventListener('change', () => this.#showAsrHint());
+    $('ded-asr-add').addEventListener('click', () => void this.#addAsr());
+    $('ded-asr-remove').addEventListener('click', () => void this.#removeAsr());
+    for (const id of ['ded-name', 'ded-facts', 'ded-gift']) {
+      $(id).addEventListener('input', () => this.#clearField(id));
+    }
     $('ded-preset').addEventListener('change', () => this.#applyPreset());
     void this.#loadCallSetup();
     this.#ready();
@@ -158,6 +164,12 @@ export class TalkPanel {
 
   #status(text) {
     $('talk-status').textContent = text;
+  }
+
+  #clearField(id) {
+    $(id).removeAttribute('aria-invalid');
+    const error = $(`${id}-error`);
+    if (error) error.hidden = true;
   }
 
   /** Shows a failure next to its cause: an option's field, or below the conversation. */
@@ -231,93 +243,88 @@ export class TalkPanel {
   }
 
   async #loadVoices() {
+    const select = $('ded-voice');
     try {
       const res = await fetch('/api/voices');
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      const select = $('ded-voice');
-      select.replaceChildren();
-      for (const voice of data.voices || []) {
-        const option = document.createElement('option');
-        option.value = voice.id;
-        option.textContent = voice.label || voice.id;
-        option.dataset.hint = voice.hint || '';
-        select.append(option);
-      }
-      if ([...select.options].some((option) => option.value === data.default)) select.value = data.default;
+      this.#fillGrouped(select, data.voices || [], data.default);
+      if (!select.options.length) this.#emptySelect(select, 'Голосов нет');
+      select.disabled = !select.options.length || select.options[0].value === '';
       this.#showVoiceHint();
     } catch (e) {
+      this.#emptySelect(select, 'Список не загрузился');
       $('ded-voice-hint').textContent = e.message || 'Не удалось загрузить голоса';
     }
   }
 
-  #showVoiceHint() {
-    const option = $('ded-voice').selectedOptions[0];
-    $('ded-voice-hint').textContent = option?.dataset.hint || '';
+  /** Puts `rows` into `select`, one optgroup per `group`, keeping the catalog's order. */
+  #fillGrouped(select, rows, preferred) {
+    const keep = preferred || select.value;
+    select.replaceChildren();
+    let group = null;
+    let parent = select;
+    for (const row of rows) {
+      const name = row.group || '';
+      if (name !== group) {
+        group = name;
+        parent = name ? Object.assign(document.createElement('optgroup'), { label: name }) : select;
+        if (parent !== select) select.append(parent);
+      }
+      const option = new Option(row.label || row.id, row.id);
+      option.dataset.hint = row.hint || '';
+      if (row.removable) option.dataset.removable = row.removable;
+      parent.append(option);
+    }
+    if ([...select.options].some((option) => option.value === keep)) select.value = keep;
   }
 
-  /** Recognition models live next to the voice. A custom GigaAM checkpoint is added from the same form. */
-  #mountAsr() {
-    const voiceField = $('ded-voice')?.closest('.field');
-    const host = $('talk-cascade');
-    if (!voiceField || !host || $('ded-asr')) return;
-    const field = document.createElement('div');
-    field.className = 'field wide';
-    field.innerHTML = [
-      '<label for="ded-asr">Распознавание</label>',
-      '<select id="ded-asr" aria-describedby="ded-asr-hint"></select>',
-      '<p class="hint" id="ded-asr-hint"></p>',
-    ].join('');
-    voiceField.insertAdjacentElement('afterend', field);
-    const details = document.createElement('details');
-    details.className = 'more';
-    details.innerHTML = [
-      '<summary>Своя модель распознавания</summary>',
-      '<div class="fields">',
-      '<div class="field"><label for="ded-asr-label">Название</label>',
-      '<input id="ded-asr-label" maxlength="80" placeholder="Моя GigaAM"></div>',
-      '<div class="field wide"><label for="ded-asr-model">Имя или файл .ckpt</label>',
-      '<input id="ded-asr-model" maxlength="500" spellcheck="false" placeholder="v3_e2e_rnnt или C:\\models\\my.ckpt"></div>',
-      '<div class="field"><label for="ded-asr-language">Язык</label>',
-      '<input id="ded-asr-language" maxlength="16" value="ru" placeholder="ru"></div>',
-      '<div class="field"><label for="ded-asr-head">Текст</label>',
-      '<select id="ded-asr-head"><option value="e2e">С пунктуацией</option>',
-      '<option value="raw">Как слышно</option></select></div>',
-      '</div>',
-      '<div class="actions">',
-      '<button type="button" id="ded-asr-add">Добавить</button>',
-      '<button type="button" id="ded-asr-remove">Убрать из списка</button>',
-      '</div>',
-      '<p class="hint">Официальное имя GigaAM или свой .ckpt после дообучения. ssl, emo и vad текст не пишут.</p>',
-      '<p class="error" id="ded-asr-error" role="alert" hidden></p>',
-    ].join('');
-    host.append(details);
-    $('ded-asr').addEventListener('change', () => this.#showAsrHint());
-    $('ded-asr-add').addEventListener('click', () => void this.#addAsr());
-    $('ded-asr-remove').addEventListener('click', () => void this.#removeAsr());
+  #emptySelect(select, label) {
+    select.replaceChildren(new Option(label, ''));
+    select.disabled = true;
+  }
+
+  #showVoiceHint() {
+    const option = $('ded-voice').selectedOptions[0];
+    $('ded-voice-hint').textContent = option?.dataset.hint
+      || 'Silero считает процессор. Qwen — те же голоса, что во вкладке «Сказать», на видеокарте.';
+  }
+
+  /**
+   * The recognition model held on the Разобрать tab. The call's Qwen3-ASR option uses that model,
+   * so the option names it.
+   */
+  showRecognition(held) {
+    this.#recognitionName = held?.name || '';
+    this.#annotateSpeechAsr();
+  }
+
+  #annotateSpeechAsr() {
+    const option = document.querySelector('#ded-asr option[value="speech:qwen3-asr"]');
+    if (!option) return;
+    const name = this.#recognitionName;
+    option.textContent = name ? `Qwen3-ASR, сейчас ${name}` : 'Qwen3-ASR, модель не загружена';
+    option.dataset.hint = name
+      ? `Берёт модель вкладки «Разобрать»: ${name}. На тишине может дописывать слова.`
+      : 'Сначала на вкладке «Разобрать» выберите модель распознавания.';
+    if ($('ded-asr').value === 'speech:qwen3-asr') this.#showAsrHint();
   }
 
   async #loadAsrModels(prefer) {
     const select = $('ded-asr');
-    if (!select) return;
-    const keep = prefer || select.value;
+    const keep = prefer || (select.value && select.value !== '' ? select.value : '');
     try {
       const res = await fetch('/api/asr-models');
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      select.replaceChildren();
-      for (const model of data.models || []) {
-        const option = document.createElement('option');
-        option.value = model.id;
-        option.textContent = model.label || model.id;
-        option.dataset.hint = model.hint || '';
-        option.dataset.removable = model.removable || 'false';
-        select.append(option);
-      }
-      const chosen = [...select.options].some((option) => option.value === keep) ? keep : data.default;
-      if ([...select.options].some((option) => option.value === chosen)) select.value = chosen;
+      const chosen = (data.models || []).some((model) => model.id === keep) ? keep : data.default;
+      this.#fillGrouped(select, data.models || [], chosen);
+      if (!select.options.length) this.#emptySelect(select, 'Моделей нет');
+      else select.disabled = false;
+      this.#annotateSpeechAsr();
       this.#showAsrHint();
     } catch (e) {
+      this.#emptySelect(select, 'Список не загрузился');
       $('ded-asr-hint').textContent = e.message || 'Не удалось загрузить распознавание';
     }
   }
@@ -379,15 +386,24 @@ export class TalkPanel {
       await this.#startHaru();
       return;
     }
-    const name = $('ded-name').value.trim();
-    const facts = $('ded-facts').value.trim();
-    const gift = $('ded-gift').value.trim();
-    if (!name || !facts || !gift) {
-      $('talk-error').textContent = 'Нужны имя, факты и подарок.';
-      $('talk-error').hidden = false;
+    const missing = [
+      ['ded-name', 'Нужно имя ребёнка.'],
+      ['ded-facts', 'Нужно, что ребёнок любит и умеет.'],
+      ['ded-gift', 'Нужен подарок, который можно обещать.'],
+    ].filter(([id]) => !$(id).value.trim());
+    for (const id of ['ded-name', 'ded-facts', 'ded-gift']) this.#clearField(id);
+    if (missing.length) {
+      const [id, message] = missing[0];
+      $(id).setAttribute('aria-invalid', 'true');
+      $(`${id}-error`).textContent = message;
+      $(`${id}-error`).hidden = false;
+      $(id).focus();
       return;
     }
     $('talk-error').hidden = true;
+    const name = $('ded-name').value.trim();
+    const facts = $('ded-facts').value.trim();
+    const gift = $('ded-gift').value.trim();
     const preset = this.#selectedPreset();
     const speaker = preset?.speaker || 'Дед Мороз';
     $('talk-stage').hidden = false;

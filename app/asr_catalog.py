@@ -39,6 +39,7 @@ BUILTIN: tuple[dict[str, str], ...] = (
         "model": "v4_rnnt",
         "language": "ru",
         "head": "e2e",
+        "group": "GigaAM, на процессоре",
     },
     {
         "id": "gigaam:v4_ctc",
@@ -48,6 +49,7 @@ BUILTIN: tuple[dict[str, str], ...] = (
         "model": "v4_ctc",
         "language": "ru",
         "head": "e2e",
+        "group": "GigaAM, на процессоре",
     },
     {
         "id": "gigaam:multilingual_v2_rnnt",
@@ -57,6 +59,7 @@ BUILTIN: tuple[dict[str, str], ...] = (
         "model": "multilingual_v2_rnnt",
         "language": "ru",
         "head": "e2e",
+        "group": "GigaAM, на процессоре",
     },
     {
         "id": "speech:qwen3-asr",
@@ -66,6 +69,7 @@ BUILTIN: tuple[dict[str, str], ...] = (
         "model": "qwen3-asr",
         "language": "ru",
         "head": "",
+        "group": "Модель вкладки «Разобрать»",
     },
 )
 
@@ -88,6 +92,7 @@ def asr_catalog() -> list[dict[str, str]]:
             "id": item["id"],
             "label": item["label"],
             "hint": item["hint"],
+            "group": item.get("group") or "Свои",
             "removable": "true" if item["id"].startswith("custom:") else "false",
         })
     return rows
@@ -111,6 +116,7 @@ def add_asr_model(label: str, model: str, language: str = "ru", head: str = "e2e
         "id": entry["id"],
         "label": entry["label"],
         "hint": entry["hint"],
+        "group": "Свои",
         "removable": "true",
     }
 
@@ -161,6 +167,7 @@ def _custom_entry(label: str, model: str, language: str, head: str) -> dict[str,
         "model": model,
         "language": language,
         "head": head,
+        "group": "Свои",
     }
 
 

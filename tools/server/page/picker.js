@@ -18,7 +18,7 @@ const ROLES = {
   detection: 'Модель тишины',
   dialogue: 'Модель разговора',
 };
-const LABELS = { synthesis: 'Голос', recognition: 'Распознавание', detection: 'Где речь', dialogue: 'Разговор' };
+const LABELS = { synthesis: 'Голос', recognition: 'Распознавание', detection: 'Поиск речи', dialogue: 'Разговор' };
 /** What the button says while the task has no model: a panel can work without a detection model. */
 const NONE = { synthesis: 'Выберите модель', recognition: 'Выберите модель', detection: 'Нет', dialogue: 'Выберите модель' };
 

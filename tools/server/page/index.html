@@ -146,25 +146,57 @@
           </div>
           <div id="talk-cascade">
             <div class="fields">
-              <div class="field">
+              <div class="field wide">
                 <label for="ded-name">Имя ребёнка</label>
-                <input id="ded-name" autocomplete="off" maxlength="80" placeholder="Миша">
+                <input id="ded-name" autocomplete="off" maxlength="80" placeholder="Миша" aria-required="true" aria-describedby="ded-name-error">
+                <p class="error" id="ded-name-error" hidden></p>
               </div>
               <div class="field wide">
                 <label for="ded-facts">Что любит, что умеет</label>
-                <input id="ded-facts" maxlength="300" placeholder="Любит динозавров. Ходит в садик.">
+                <input id="ded-facts" maxlength="300" placeholder="Любит динозавров. Ходит в садик." aria-required="true" aria-describedby="ded-facts-error">
+                <p class="error" id="ded-facts-error" hidden></p>
               </div>
               <div class="field wide">
                 <label for="ded-gift">Какой подарок разрешён</label>
-                <input id="ded-gift" maxlength="200" placeholder="Конструктор">
+                <input id="ded-gift" maxlength="200" placeholder="Конструктор" aria-required="true" aria-describedby="ded-gift-error">
+                <p class="error" id="ded-gift-error" hidden></p>
               </div>
+              <p class="hint field-note">Имя, что любит и какой подарок нужны. Без них звонок не начнётся.</p>
               <div class="field wide">
                 <label for="ded-voice">Голос</label>
-                <select id="ded-voice" aria-describedby="ded-voice-hint"></select>
-                <p class="hint" id="ded-voice-hint"></p>
+                <select id="ded-voice" aria-describedby="ded-voice-hint">
+                  <option value="">Загрузка голосов…</option>
+                </select>
+                <p class="hint" id="ded-voice-hint">Silero считает процессор. Qwen — те же голоса, что во вкладке «Сказать», на видеокарте.</p>
+              </div>
+              <div class="field wide">
+                <label for="ded-asr">Распознавание</label>
+                <select id="ded-asr" aria-describedby="ded-asr-hint">
+                  <option value="">Загрузка списка…</option>
+                </select>
+                <p class="hint" id="ded-asr-hint">Это слух звонка. Модели speech.cpp выбираются на вкладке «Разобрать».</p>
               </div>
             </div>
-            <p class="hint">Имя, факты и подарок нужны, без них звонок не начнётся.</p>
+            <details class="more" id="ded-asr-custom">
+              <summary>Своя модель распознавания</summary>
+              <div class="fields">
+                <div class="field"><label for="ded-asr-label">Название</label>
+                  <input id="ded-asr-label" maxlength="80" placeholder="Моя GigaAM"></div>
+                <div class="field wide"><label for="ded-asr-model">Имя или файл .ckpt</label>
+                  <input id="ded-asr-model" maxlength="500" spellcheck="false" placeholder="v3_e2e_rnnt или C:\models\my.ckpt"></div>
+                <div class="field"><label for="ded-asr-language">Язык</label>
+                  <input id="ded-asr-language" maxlength="16" value="ru" placeholder="ru"></div>
+                <div class="field"><label for="ded-asr-head">Текст</label>
+                  <select id="ded-asr-head"><option value="e2e">С пунктуацией</option>
+                    <option value="raw">Как слышно</option></select></div>
+              </div>
+              <div class="actions">
+                <button type="button" id="ded-asr-add">Добавить</button>
+                <button type="button" id="ded-asr-remove" hidden>Убрать из списка</button>
+              </div>
+              <p class="hint">Официальное имя GigaAM или свой .ckpt после дообучения. ssl, emo и vad текст не пишут.</p>
+              <p class="error" id="ded-asr-error" role="alert" hidden></p>
+            </details>
           </div>
           <div id="talk-haru" hidden>
             <div class="picker-slot" data-task="dialogue"></div>

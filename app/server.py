@@ -11,8 +11,8 @@
 API:
     GET  /api/preset     -> persona\\call.json как есть
     GET  /api/presets    -> {"default","presets":[{"id","title","hint","voice","speaker","persona"}]}
-    GET  /api/voices     -> {"default","voices":[{"id","label","hint"}]}
-    GET  /api/asr-models -> {"default","models":[{"id","label","hint","removable"}]}
+    GET  /api/voices     -> {"default","voices":[{"id","label","hint","group"}]}
+    GET  /api/asr-models -> {"default","models":[{"id","label","hint","group","removable"}]}
     POST /api/asr-models {"label","model","language"?,"head"?} -> список моделей
     POST /api/asr-models/remove {"id"} -> {"removed": id}
     POST /api/session    {"name","facts","gift","voice"?,"preset"?,"asr"?} -> {"session_id","greeting"?}
@@ -806,7 +806,8 @@ def main() -> None:
     print(f"Дед Мороз слушает: http://{HOST}:{PORT}/")
     print(f"Страница: {PAGE_DIR}")
     threading.Thread(target=_preload_asr, daemon=True).start()
-    threading.Timer(0.8, lambda: os.startfile(f"http://{HOST}:{PORT}/")).start()
+    if os.environ.get("DOTCASCADE_NO_OPEN") != "1":
+        threading.Timer(0.8, lambda: os.startfile(f"http://{HOST}:{PORT}/")).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

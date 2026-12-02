@@ -5,7 +5,7 @@
 /** A failure the server answered: OpenAI's error object, whose param names the input at fault. */
 export class ServerError extends Error {
   constructor(status, error) {
-    super(error?.message ?? `The server answered ${status}.`);
+    super(error?.message ?? `Сервер ответил ${status}.`);
     this.name = 'ServerError';
     this.status = status;
     this.param = error?.param ?? null;
@@ -20,6 +20,8 @@ async function failure(response) {
   } catch {
     // A body that is not JSON leaves the status alone to tell what failed.
   }
+  // The page proxy reports a down speech.cpp as a string. OpenAI sends an object.
+  if (typeof error === 'string') error = { message: error };
   return new ServerError(response.status, error);
 }
 
