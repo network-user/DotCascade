@@ -31,6 +31,20 @@ VOICES = (
         "speaker": "aidar",
     },
     {
+        "id": "silero:kseniya",
+        "label": "Silero, Ксения",
+        "hint": "Русский женский голос на процессоре. Видеокарту не занимает.",
+        "backend": "silero",
+        "speaker": "kseniya",
+    },
+    {
+        "id": "silero:baya",
+        "label": "Silero, Бая",
+        "hint": "Другой русский женский голос того же движка, тоже на процессоре.",
+        "backend": "silero",
+        "speaker": "baya",
+    },
+    {
         "id": "qwen:uncle_fu",
         "label": "Qwen, uncle_fu",
         "hint": "Низкий голос на видеокарте. Тембр закреплён и не меняется от фразы к фразе.",
@@ -93,10 +107,11 @@ def _local_pcm(text: str, choice: dict) -> tuple[int, bytes] | None:
         raise SpeechError("Silero вернул пустое аудио")
     return SAMPLE_RATE, pcm
 
-def synthesize(text: str, voice_id: str | None = None) -> bytes:
+def synthesize(text: str, voice_id: str | None = None, instructions: str | None = None) -> bytes:
     """Текст -> WAV (bytes). При 400 одно поле снимается, регистр голоса исправляется."""
     text = _clean_text(text)
     choice = resolve_voice(voice_id)
+    style = _style(instructions)
     local = _local_pcm(text, choice)
     if local is not None:
         return _pcm_wav(*local)
@@ -104,7 +119,7 @@ def synthesize(text: str, voice_id: str | None = None) -> bytes:
     voice_retried = False
     detail = ""
     for _ in range(5):
-        status, raw = _post_json(BASE_URL + "/v1/audio/speech", _synth_payload(text, voice, dropped, "wav"))
+        status, raw = _post_json(BASE_URL + "/v1/audio/speech", _synth_payload(text, voice, dropped, "wav", style))
         if 200 <= status < 300:
             if not raw:
                 raise SpeechError("Синтез вернул пустое аудио")
@@ -119,10 +134,11 @@ def synthesize(text: str, voice_id: str | None = None) -> bytes:
     raise SpeechError(f"Синтез речи не удался: {detail or 'сервер не ответил текстом ошибки'}")
 
 
-def open_pcm(text: str, voice_id: str | None = None):
+def open_pcm(text: str, voice_id: str | None = None, instructions: str | None = None):
     """Вернуть частоту и закрываемый поток mono PCM16LE."""
     text = _clean_text(text)
     choice = resolve_voice(voice_id)
+    style = _style(instructions)
     local = _local_pcm(text, choice)
     if local is not None:
         rate, pcm = local
@@ -131,7 +147,7 @@ def open_pcm(text: str, voice_id: str | None = None):
     voice_retried = False
     detail = ""
     for _ in range(5):
-        status, resp, raw = _open_json(BASE_URL + "/v1/audio/speech", _synth_payload(text, voice, dropped, "pcm"))
+        status, resp, raw = _open_json(BASE_URL + "/v1/audio/speech", _synth_payload(text, voice, dropped, "pcm", style))
         if 200 <= status < 300 and resp is not None:
             rate = int(resp.headers.get("X-Sample-Rate") or "24000")
             return rate, resp
@@ -151,7 +167,14 @@ def _clean_text(text: str) -> str:
     return text.strip()
 
 
-def _synth_payload(text: str, voice: str, dropped: set[str], response_format: str) -> dict:
+def _style(instructions: str | None) -> str:
+    """Пустая инструкция остаётся стилем основного пресета, Деда Мороза."""
+    if isinstance(instructions, str) and instructions.strip():
+        return instructions.strip()
+    return STYLE_INSTRUCTIONS
+
+
+def _synth_payload(text: str, voice: str, dropped: set[str], response_format: str, instructions: str) -> dict:
     payload: dict = {
         "input": text,
         "voice": voice,
@@ -162,7 +185,7 @@ def _synth_payload(text: str, voice: str, dropped: set[str], response_format: st
     if "language" not in dropped:
         payload["language"] = "ru"
     if "instructions" not in dropped:
-        payload["instructions"] = STYLE_INSTRUCTIONS
+        payload["instructions"] = instructions
     return payload
 
 
@@ -176,13 +199,28 @@ def _retry_synth(detail: str, voice: str, voice_retried: bool, dropped: set[str]
         return voice, voice_retried, True
     return voice, voice_retried, False
 
-def transcribe(wav_bytes: bytes, prompt: str = "") -> str:
-    """WAV (bytes) -> распознанный текст. prompt помогает удержать имя ребёнка по-русски."""
+def transcribe(wav_bytes: bytes, prompt: str = "", model_id: str | None = None) -> str:
+    """WAV (bytes) -> распознанный текст. Тишина не уходит в модель.
+
+    prompt нужен только Qwen3-ASR: он удерживает имя ребёнка. GigaAM словарь не читает.
+    """
     if not isinstance(wav_bytes, (bytes, bytearray)):
         raise ValueError("Ожидаются байты WAV")
-    wav = _trim_wav(bytes(wav_bytes))
+    wav = _audible_wav(bytes(wav_bytes))
+    if wav is None:
+        return ""
     if not wav:
         raise ValueError("Пустая запись не распознаётся")
+
+    from asr_catalog import resolve_asr
+
+    choice = resolve_asr(model_id)
+    if choice["backend"] == "gigaam":
+        from gigaam_asr import transcribe_wav
+        try:
+            return _plain_transcript(transcribe_wav(wav, choice))
+        except Exception as exc:
+            raise SpeechError(f"Распознавание GigaAM не удалось: {exc}") from exc
 
     dropped: set[str] = set()
     detail = ""
@@ -318,14 +356,19 @@ def _clean_transcript(text: str) -> str:
     return text.strip(" .") and text.strip() or text.strip()
 
 
-def _trim_wav(wav: bytes) -> bytes:
-    """Срезает тишину по краям, чтобы распознавание не дописывало её словами."""
+def _plain_transcript(text: str) -> str:
+    """Схлопывает пробелы. Латинские двойники здесь не трогаем: v4 пишет и по-английски."""
+    return " ".join(text.replace("\u00a0", " ").split())
+
+
+def _audible_wav(wav: bytes) -> bytes | None:
+    """Срезает тишину по краям. None, если громкого куска нет: модели его не отдают."""
     parsed = _wav_pcm16(wav)
     if parsed is None:
         return wav
     rate, samples = parsed
-    if len(samples) < rate // 5:
-        return wav
+    if not samples:
+        return None
     frame = max(1, int(rate * 0.02))
     pad = int(rate * 0.08)
     loud_at = None
@@ -338,7 +381,7 @@ def _trim_wav(wav: bytes) -> bytes:
                 loud_at = start
             loud_end = start + len(window)
     if loud_at is None or loud_end is None:
-        return wav
+        return None
     begin = max(0, loud_at - pad)
     end = min(len(samples), loud_end + pad)
     if end - begin >= len(samples) - frame:

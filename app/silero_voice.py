@@ -20,10 +20,15 @@ def _load_model():
     return model
 
 
+SPEAKERS = ("aidar", "baya", "kseniya", "eugene", "xenia")
+
+
 def synthesize_pcm(text: str, speaker: str = "eugene") -> bytes:
-    """Вернуть mono PCM16LE при SAMPLE_RATE; поддерживает голоса eugene и aidar."""
+    """Вернуть mono PCM16LE при SAMPLE_RATE для голоса из SPEAKERS."""
     import torch
 
+    if speaker not in SPEAKERS:
+        raise ValueError(f"Нет голоса Silero: {speaker}")
     with _lock, torch.inference_mode():
         audio = _load_model().apply_tts(text=text, speaker=speaker, sample_rate=SAMPLE_RATE)
         return audio.clamp(-1, 1).mul(32767).round().numpy().astype("<i2").tobytes()

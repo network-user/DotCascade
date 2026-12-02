@@ -54,6 +54,7 @@ export class DedCall {
   #onStatus;
   #onFail;
   #running = false;
+  #speaker = 'Дед Мороз';
   #callGen = 0;
   #sessionId = null;
   #mode = 'off';
@@ -91,8 +92,9 @@ export class DedCall {
   }
 
   /** Opens a session, plays its greeting once, then listens. Phrases go to /api/turn/stream. */
-  async start({ name, facts, gift, voice }) {
+  async start({ name, facts, gift, voice, preset, speaker }) {
     if (this.#running) return;
+    this.#speaker = speaker || 'Дед Мороз';
     const gen = ++this.#callGen;
     this.#running = true;
     this.#life = new AbortController();
@@ -100,7 +102,7 @@ export class DedCall {
     try {
       this.#ensurePlay();
       const micPromise = this.#startMic(gen);
-      const sessionPromise = this.#openSession({ name, facts, gift, voice }, this.#life.signal);
+      const sessionPromise = this.#openSession({ name, facts, gift, voice, preset }, this.#life.signal);
       const [micR, sessionR] = await Promise.allSettled([micPromise, sessionPromise]);
       if (!this.#owns(gen)) return;
       if (micR.status === 'rejected' || sessionR.status === 'rejected' || micR.value !== true) {
@@ -144,6 +146,7 @@ export class DedCall {
         facts: fields.facts,
         gift: fields.gift,
         voice: fields.voice,
+        preset: fields.preset || 'ded-moroz',
         prepare_greeting: true,
       }),
       signal,
@@ -427,7 +430,7 @@ export class DedCall {
     this.#mode = 'speak';
     this.#loudSince = 0;
     this.#streamDone = true;
-    this.#onStatus('Дед Мороз говорит');
+    this.#onStatus(`${this.#speaker} говорит`);
     this.#enqueuePcm(greeting.audio, greeting.rate, greeting.text || '');
     await this.#waitSpeak(gen);
   }
@@ -445,7 +448,7 @@ export class DedCall {
     const gen = ++this.#turnGen;
     this.#mode = 'think';
     this.#streamDone = false;
-    this.#onStatus('Дед Мороз думает…');
+    this.#onStatus(`${this.#speaker} думает…`);
     this.#stopPlayback();
     const form = new FormData();
     form.append('session_id', this.#sessionId);
@@ -469,7 +472,7 @@ export class DedCall {
             gotAudio = true;
             this.#mode = 'speak';
             this.#loudSince = 0;
-            this.#onStatus('Дед Мороз говорит');
+            this.#onStatus(`${this.#speaker} говорит`);
           }
         }
         if (ev.type === 'error') throw new Error(ev.error || 'Сбой хода');

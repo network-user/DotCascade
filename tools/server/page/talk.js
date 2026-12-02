@@ -18,16 +18,15 @@ const MODE_KEY = 'dotcascade talk mode';
 const CASCADE_HINT = 'Фраза уходит в распознавание, текстовая модель отвечает, голос её произносит. Haru не нужна.';
 const HARU_HINT = 'Одна модель слушает и говорит сама. Её надо загрузить выше, и нужны наушники. На слабой машине оставьте каскад.';
 
-/** Карточка, с которой прямой разговор открывается, пока взрослый не заполнил поля Haru. */
+/** Карточка Haru, пока список пресетов не приехал. Основной пресет — Дед Мороз. */
 const OPENING_CARD = {
   name: 'Дед Мороз',
   language: 'ru',
   speak_first: true,
   persona:
     'Ты Дед Мороз. Говоришь по-русски, тепло и коротко, как добрый дедушка по телефону. ' +
-    'Рад услышать ребёнка. Отвечаешь одним или двумя предложениями и задаёшь не больше одного вопроса. ' +
-    'Не спрашиваешь адрес, не зовёшь в гости и не просишь открыть дверь. ' +
-    'Если ребёнок хочет закончить, тепло прощаешься.',
+    'Иногда «Хо-хо-хо». Одно или два предложения и не больше одного вопроса. ' +
+    'Не спрашиваешь адрес, не зовёшь в гости и не просишь открыть дверь.',
 };
 
 function storedMode() {
@@ -74,6 +73,7 @@ export class TalkPanel {
   #haruGen = 0;
   /** A Haru hang-up still waiting for the server, so a second click does not start another call. */
   #closing = false;
+  #presets = [];
 
   /** `busy(running)` follows the start and the end of each conversation, which the panel's tab shows. */
   constructor(busy) {
@@ -95,7 +95,8 @@ export class TalkPanel {
       this.#addVoice();
     });
     $('ded-voice').addEventListener('change', () => this.#showVoiceHint());
-    void this.#loadVoices();
+    $('ded-preset').addEventListener('change', () => this.#applyPreset());
+    void this.#loadCallSetup();
     this.#ready();
   }
 
@@ -128,7 +129,7 @@ export class TalkPanel {
     if (held) {
       const kept = this.#options?.values() ?? {};
       this.#options = new OptionForm(withServerDefaults(held), $('talk-options'), $('talk-more'));
-      if (!this.#cardSet) this.#options.restore(OPENING_CARD);
+      if (!this.#cardSet) this.#options.restore(this.#card());
       this.#options.restore(kept);
       this.#cardSet = true;
     } else {
@@ -171,6 +172,62 @@ export class TalkPanel {
     }
   }
 
+  async #loadCallSetup() {
+    await this.#loadVoices();
+    await this.#loadPresets();
+    this.#applyPreset();
+  }
+
+  async #loadPresets() {
+    try {
+      const res = await fetch('/api/presets');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      this.#presets = data.presets || [];
+      const select = $('ded-preset');
+      if (!this.#presets.length) return;
+      select.replaceChildren();
+      for (const preset of this.#presets) {
+        const option = document.createElement('option');
+        option.value = preset.id;
+        option.textContent = preset.title || preset.id;
+        select.append(option);
+      }
+      if ([...select.options].some((option) => option.value === data.default)) select.value = data.default;
+    } catch (e) {
+      $('ded-preset-hint').textContent = e.message || 'Не удалось загрузить пресеты';
+    }
+  }
+
+  #selectedPreset() {
+    const id = $('ded-preset').value;
+    return this.#presets.find((preset) => preset.id === id) || null;
+  }
+
+  /** Подставляет голос и карточку Haru. Правила каскада остаются на сервере, по id пресета. */
+  #applyPreset() {
+    const preset = this.#selectedPreset();
+    if (!preset) return;
+    $('ded-preset-hint').textContent = preset.hint || '';
+    const voice = $('ded-voice');
+    if ([...voice.options].some((option) => option.value === preset.voice)) {
+      voice.value = preset.voice;
+      this.#showVoiceHint();
+    }
+    this.#options?.restore(this.#card());
+  }
+
+  #card() {
+    const preset = this.#selectedPreset();
+    if (!preset) return OPENING_CARD;
+    return {
+      name: preset.speaker,
+      language: 'ru',
+      speak_first: true,
+      persona: preset.persona,
+    };
+  }
+
   async #loadVoices() {
     try {
       const res = await fetch('/api/voices');
@@ -211,10 +268,19 @@ export class TalkPanel {
       return;
     }
     $('talk-error').hidden = true;
+    const preset = this.#selectedPreset();
+    const speaker = preset?.speaker || 'Дед Мороз';
     $('talk-stage').hidden = false;
-    this.#view.start('Дед Мороз');
+    this.#view.start(speaker);
     this.#busy(true);
-    const pending = this.#ded.start({ name, facts, gift, voice: $('ded-voice').value });
+    const pending = this.#ded.start({
+      name,
+      facts,
+      gift,
+      voice: $('ded-voice').value,
+      preset: preset?.id || 'ded-moroz',
+      speaker,
+    });
     this.#ready();
     try {
       await pending;
@@ -245,7 +311,7 @@ export class TalkPanel {
     );
     this.#starting = dialogue;
     $('talk-stage').hidden = false;
-    this.#view.start(this.#held.model.name);
+    this.#view.start(this.#selectedPreset()?.speaker || this.#held.model.name);
     this.#busy(true);
     this.#status('Соединяюсь с Haru');
     this.#ready();

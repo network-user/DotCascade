@@ -1,7 +1,8 @@
 """Локальный сервер страницы speech.cpp и API звонка Деду Морозу.
 
 Запуск: python app\\server.py (или через scripts\\run.ps1).
-Только 127.0.0.1:8765, только стандартная библиотека.
+Только 127.0.0.1:8765. Сам HTTP-сервер на стандартной библиотеке.
+Распознавание грузит GigaAM в этом же процессе.
 
 Страница: tools\\server\\page, GET / и GET /page/<файл>.
 /health, /speech/ и /v1/ (включая WebSocket Live и Talk) уходят на speech.cpp,
@@ -9,8 +10,12 @@
 
 API:
     GET  /api/preset     -> persona\\call.json как есть
+    GET  /api/presets    -> {"default","presets":[{"id","title","hint","voice","speaker","persona"}]}
     GET  /api/voices     -> {"default","voices":[{"id","label","hint"}]}
-    POST /api/session    {"name","facts","gift","voice"?} -> {"session_id","greeting"?}
+    GET  /api/asr-models -> {"default","models":[{"id","label","hint","removable"}]}
+    POST /api/asr-models {"label","model","language"?,"head"?} -> список моделей
+    POST /api/asr-models/remove {"id"} -> {"removed": id}
+    POST /api/session    {"name","facts","gift","voice"?,"preset"?,"asr"?} -> {"session_id","greeting"?}
     POST /api/turn       multipart(session_id + file|text) или json {"session_id","text"}
                          -> {"user_text","answer_text","audio_url"}
     POST /api/turn/stream  тот же вход, ответ ndjson: user, answer, pcm (base64), done
@@ -36,8 +41,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
+from asr_catalog import add_asr_model, asr_catalog, default_asr_id, remove_asr_model, resolve_asr
 from dialogue import Dialogue
 from llm_client import LlmError, answer
+from presets import PresetError, Presets
 from speech_client import (
     SpeechError,
     default_voice_id,
@@ -51,6 +58,10 @@ from speech_client import (
 BASE_DIR = Path(__file__).resolve().parents[1]
 PAGE_DIR = BASE_DIR / "tools" / "server" / "page"
 PERSONA_DIR = BASE_DIR / "persona"
+try:
+    PRESETS = Presets(PERSONA_DIR)
+except PresetError as exc:
+    raise SystemExit(f"Пресеты звонка не загрузились: {exc}") from exc
 
 HOST = "127.0.0.1"
 PORT = 8765
@@ -92,6 +103,18 @@ def _clean(value: object) -> str:
 def _voice_id(value: object) -> str:
     raw = _clean(value)
     return resolve_voice(raw or None)["id"]
+
+def _asr_id(value: object) -> str:
+    raw = _clean(value)
+    return resolve_asr(raw or None)["id"]
+
+
+def _preset(value: object) -> dict[str, str]:
+    """Пустое поле — основной пресет. Неизвестный id — ошибка запроса."""
+    try:
+        return PRESETS.get(_clean(value) or None)
+    except KeyError as exc:
+        raise ValueError("Неизвестный пресет") from exc
 
 def _asr_prompt(session: dict) -> str:
     """Словарь для Qwen3-ASR: имя, подарок и слова из фактов, без инструкции."""
@@ -193,8 +216,12 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/preset":
             self._handle_preset()
+        elif path == "/api/presets":
+            self._handle_presets()
         elif path == "/api/voices":
             self._handle_voices()
+        elif path == "/api/asr-models":
+            self._handle_asr_models()
         elif path.startswith("/api/audio/"):
             self._handle_audio(unquote(path[len("/api/audio/") :]))
         elif not self._serve_upstream():
@@ -203,7 +230,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._streaming = False
         path = urlparse(self.path).path
-        if path in ("/api/session", "/api/turn", "/api/turn/stream", "/api/interrupt"):
+        if path in (
+            "/api/session",
+            "/api/turn",
+            "/api/turn/stream",
+            "/api/interrupt",
+            "/api/asr-models",
+            "/api/asr-models/remove",
+        ):
             self._post_api(path)
         elif not self._serve_upstream():
             self._send_json(404, {"error": f"Неизвестный путь {path}"})
@@ -224,6 +258,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._handle_turn_stream()
             elif path == "/api/interrupt":
                 self._handle_interrupt()
+            elif path == "/api/asr-models":
+                self._handle_asr_add()
+            elif path == "/api/asr-models/remove":
+                self._handle_asr_remove()
             else:
                 self._send_json(404, {"error": f"Неизвестный путь {path}"})
         except (SpeechError, LlmError) as exc:
@@ -255,8 +293,30 @@ class Handler(BaseHTTPRequestHandler):
         raw = (PERSONA_DIR / "call.json").read_bytes()
         self._send_raw(200, "application/json; charset=utf-8", raw)
 
+    def _handle_presets(self) -> None:
+        self._send_json(200, PRESETS.public())
+
     def _handle_voices(self) -> None:
         self._send_json(200, {"default": default_voice_id(), "voices": voice_catalog()})
+
+    def _handle_asr_models(self) -> None:
+        self._send_json(200, {"default": default_asr_id(), "models": asr_catalog()})
+
+    def _handle_asr_add(self) -> None:
+        data = self._parse_payload()
+        added = add_asr_model(
+            _clean(data.get("label")),
+            _clean(data.get("model")),
+            _clean(data.get("language")) or "ru",
+            _clean(data.get("head")) or "e2e",
+        )
+        self._send_json(200, {"model": added, "default": default_asr_id(), "models": asr_catalog()})
+
+    def _handle_asr_remove(self) -> None:
+        data = self._parse_payload()
+        asr_id = _clean(data.get("id"))
+        remove_asr_model(asr_id)
+        self._send_json(200, {"removed": asr_id, "default": default_asr_id(), "models": asr_catalog()})
 
     def _handle_audio(self, audio_id: str) -> None:
         with STATE_LOCK:
@@ -291,13 +351,15 @@ class Handler(BaseHTTPRequestHandler):
         if not name or not facts or not gift:
             self._send_json(400, {"error": "Нужны непустые поля name, facts и gift"})
             return
-        voice = _voice_id(data.get("voice"))
+        preset = _preset(data.get("preset"))
+        voice = _voice_id(data.get("voice") or preset["voice"])
+        asr = _asr_id(data.get("asr"))
         session_id = uuid.uuid4().hex
         greeting = None
         if data.get("prepare_greeting") is True:
-            greeting_text = f"Алло, {name}? Это Дед Мороз. Привет!"
+            greeting_text = preset["greeting"].replace("{name}", name)
             with TURN_LOCK:
-                rate, stream = open_pcm(greeting_text, voice)
+                rate, stream = open_pcm(greeting_text, voice, preset["instructions"])
                 try:
                     pcm = stream.read()
                 finally:
@@ -307,12 +369,14 @@ class Handler(BaseHTTPRequestHandler):
             greeting = {"text": greeting_text, "rate": rate, "audio": base64.b64encode(pcm).decode("ascii")}
         with STATE_LOCK:
             SESSIONS[session_id] = {
-                "dialogue": Dialogue(PERSONA_DIR, name, facts, gift),
+                "dialogue": Dialogue(preset["system"], name, facts, gift),
                 "pending": greeting["text"] if greeting else None,
                 "name": name,
                 "facts": facts,
                 "gift": gift,
                 "voice": voice,
+                "asr": asr,
+                "instructions": preset["instructions"],
                 "gen": 0,
                 "heard": False,
             }
@@ -368,7 +432,7 @@ class Handler(BaseHTTPRequestHandler):
             wav_bytes = data.get("file")
             text = _clean(data.get("text"))
             if isinstance(wav_bytes, (bytes, bytearray)) and wav_bytes:
-                user_text = transcribe(bytes(wav_bytes), prompt=_asr_prompt(session))
+                user_text = transcribe(bytes(wav_bytes), prompt=_asr_prompt(session), model_id=session.get("asr"))
             elif text:
                 user_text = text
             else:
@@ -381,7 +445,7 @@ class Handler(BaseHTTPRequestHandler):
 
             dialogue.add_user(user_text)
             answer_text = _calm_if_scared(user_text, session.get("name") or "") or answer(dialogue.messages())
-            speech_wav = synthesize(answer_text, session.get("voice"))
+            speech_wav = synthesize(answer_text, session.get("voice"), session.get("instructions"))
             audio_id = _store_audio(speech_wav)
 
             with STATE_LOCK:
@@ -445,7 +509,7 @@ class Handler(BaseHTTPRequestHandler):
             self._write_event({"type": "answer", "text": answer_text})
             print(f"[turn] услышал {len(user_text)} симв., ответ {len(answer_text)} симв.", flush=True)
 
-            rate, resp = open_pcm(answer_text, session.get("voice"))
+            rate, resp = open_pcm(answer_text, session.get("voice"), session.get("instructions"))
             try:
                 while True:
                     with STATE_LOCK:
@@ -476,7 +540,7 @@ class Handler(BaseHTTPRequestHandler):
         wav_bytes = data.get("file")
         text = _clean(data.get("text"))
         if isinstance(wav_bytes, (bytes, bytearray)) and wav_bytes:
-            user_text = transcribe(bytes(wav_bytes), prompt=_asr_prompt(session))
+            user_text = transcribe(bytes(wav_bytes), prompt=_asr_prompt(session), model_id=session.get("asr"))
         elif text:
             user_text = text
         else:
@@ -723,11 +787,25 @@ class Handler(BaseHTTPRequestHandler):
         return b"".join(parts)
 
 
+def _preload_asr() -> None:
+    """Качает GigaAM v4 до первой фразы. Ошибка здесь не роняет страницу."""
+    try:
+        choice = resolve_asr(default_asr_id())
+        if choice["backend"] != "gigaam":
+            return
+        from gigaam_asr import preload
+        preload(choice)
+        print(f"[server] распознавание готово: {choice['label']}")
+    except Exception as exc:
+        print(f"[server] GigaAM загрузится на первой фразе: {exc}")
+
+
 def main() -> None:
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True
     print(f"Дед Мороз слушает: http://{HOST}:{PORT}/")
     print(f"Страница: {PAGE_DIR}")
+    threading.Thread(target=_preload_asr, daemon=True).start()
     threading.Timer(0.8, lambda: os.startfile(f"http://{HOST}:{PORT}/")).start()
     try:
         server.serve_forever()

@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 from collections import deque
-from pathlib import Path
 
 REPLICA_LIMIT = 16  # восемь коротких обменов в контексте модели
 
 class Dialogue:
-    """Системный текст из persona\\system.txt плюс последние реплики диалога."""
+    """Системный текст выбранного пресета плюс последние реплики диалога."""
 
-    def __init__(self, persona_dir: Path, name: str, facts: str, gift: str) -> None:
-        template = (persona_dir / "system.txt").read_text(encoding="utf-8")
+    def __init__(self, system: str, name: str, facts: str, gift: str) -> None:
         # Точечные замены, чтобы не задевать другие фигурные скобки в тексте.
         self._system = (
-            template
+            system
             .replace("{name}", name.strip())
             .replace("{facts}", facts.strip())
             .replace("{gift}", gift.strip())
