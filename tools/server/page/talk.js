@@ -15,15 +15,6 @@ const $ = (id) => document.getElementById(id);
 /** How often the microphone of a Haru call is sent. */
 const TICK_MS = 100;
 const MODE_KEY = 'dotcascade talk mode';
-const TEXT_BASES = {
-  local: 'http://127.0.0.1:8092/v1',
-  deepseek: 'https://api.deepseek.com/v1',
-};
-const TEXT_NAMES = {
-  local: 'На этом компьютере',
-  deepseek: 'DeepSeek',
-  custom: 'Свой адрес',
-};
 const CASCADE_HINT = 'Фраза уходит в распознавание, текстовая модель отвечает, голос её произносит. Haru не нужна.';
 const HARU_HINT = 'Одна модель слушает и говорит сама. Её надо загрузить выше, и нужны наушники. На слабой машине оставьте каскад.';
 
@@ -85,9 +76,9 @@ export class TalkPanel {
   #presets = [];
   #recognitionName = '';
   #fillingText = false;
-  #customTextBase = '';
   #textTokenSet = false;
-  #textModelKeep = '';
+  #localModelKeep = '';
+  #apiModelKeep = '';
 
   /** `busy(running)` follows the start and the end of each conversation, which the panel's tab shows. */
   constructor(busy) {
@@ -122,13 +113,11 @@ export class TalkPanel {
       $(id).addEventListener('input', () => this.#clearField(id));
     }
     $('ded-preset').addEventListener('change', () => this.#applyPreset());
-    $('ded-text-provider').addEventListener('change', () => this.#applyTextProvider());
+    $('ded-text-source').addEventListener('change', () => void this.#chooseTextSource());
     $('ded-text-model').addEventListener('change', () => void this.#chooseTextModel());
+    $('ded-text-api').addEventListener('change', () => void this.#chooseApiModel());
     $('ded-text-save').addEventListener('click', () => void this.#saveTextAgent());
     $('ded-text-clear').addEventListener('click', () => void this.#clearTextToken());
-    $('ded-text-base').addEventListener('input', () => {
-      if ($('ded-text-provider').value === 'custom') this.#customTextBase = $('ded-text-base').value;
-    });
     $('talk-log-copy').addEventListener('click', () => void this.#copyTranscript());
     $('talk-log-download').addEventListener('click', () => this.#downloadTranscript());
     $('talk-log-close').addEventListener('click', () => $('talk-log').close());
@@ -431,13 +420,14 @@ export class TalkPanel {
       $(id).focus();
       return;
     }
+    const textChoice = this.#textChoice();
+    if (!textChoice) return;
     $('talk-error').hidden = true;
     const name = $('ded-name').value.trim();
     const facts = $('ded-facts').value.trim();
     const gift = $('ded-gift').value.trim();
     const preset = this.#selectedPreset();
     const speaker = preset?.speaker || 'Дед Мороз';
-    const textModel = $('ded-text-model');
     $('talk-stage').hidden = false;
     this.#clearTalkLog();
     this.#view.start(speaker);
@@ -450,8 +440,8 @@ export class TalkPanel {
       preset: preset?.id || 'ded-moroz',
       speaker,
       asr: $('ded-asr')?.value || '',
-      textModel: textModel.value,
-      textModelLabel: textModel.selectedOptions[0]?.textContent || textModel.value,
+      textModel: textChoice.id,
+      textModelLabel: textChoice.label,
     });
     this.#ready();
     try {
@@ -635,72 +625,161 @@ export class TalkPanel {
     }
   }
 
+  #textSource() {
+    return $('ded-text-source').value === 'api' ? 'api' : 'local';
+  }
+
+  /** Shows the list that matches the source. The other list stays filled, but it is not the call. */
+  #applyTextSource(source) {
+    const api = source === 'api';
+    $('ded-text-local-field').hidden = api;
+    $('ded-text-api-field').hidden = !api;
+  }
+
+  /**
+   * Model id and the name written into the transcript. API without an address, a token or a model
+   * stops here, so the call cannot keep the computer model that used to stay selected.
+   */
+  #textChoice() {
+    if (this.#textSource() === 'api') {
+      const base = $('ded-text-base').value.trim();
+      const option = $('ded-text-api').selectedOptions[0];
+      const model = option?.value || '';
+      if (!base || !this.#textTokenSet || !model) {
+        this.#apiNeeded();
+        return null;
+      }
+      return { id: model, label: option.dataset.label || model };
+    }
+    const option = $('ded-text-model').selectedOptions[0];
+    if (!option?.value || option.dataset.ready !== 'true') {
+      const message = option?.dataset.detail || 'Эта модель сейчас не отвечает на компьютере.';
+      this.#textError(message);
+      $('talk-error').textContent = message;
+      $('talk-error').hidden = false;
+      return null;
+    }
+    return { id: option.value, label: option.dataset.label || option.value };
+  }
+
+  #apiNeeded() {
+    const message = 'Для текста по API нужны адрес и токен.';
+    this.#textError(message);
+    $('talk-text-agent').open = true;
+    $('talk-error').textContent = message;
+    $('talk-error').hidden = false;
+    if (!$('ded-text-base').value.trim()) $('ded-text-base').focus();
+  }
+
   #fillTextAgent(data) {
     this.#fillingText = true;
-    const provider = data.provider === 'deepseek' || data.provider === 'custom' ? data.provider : 'local';
-    $('ded-text-provider').value = provider;
-    if (provider === 'custom') this.#customTextBase = data.base_url || '';
+    $('ded-text-base').value = typeof data.base_url === 'string' ? data.base_url : '';
     $('ded-text-extra').value = data.extra || '';
     this.#textTokenSet = Boolean(data.token_set);
-    this.#applyTextProvider(data.base_url || '');
-    this.#fillTextModels(data.models || [], data.model);
-    this.#textModelKeep = $('ded-text-model').value;
+    const models = data.models || [];
+    const source = data.provider === 'api' ? 'api' : 'local';
+    $('ded-text-source').value = source;
+    this.#fillLocalModels(models, source === 'local' ? data.model : this.#localModelKeep);
+    this.#fillApiModels(models, source === 'api' ? data.model : this.#apiModelKeep);
+    this.#localModelKeep = $('ded-text-model').value;
+    this.#apiModelKeep = $('ded-text-api').value;
+    this.#applyTextSource(source);
     $('ded-text-token').value = '';
     $('ded-text-token').placeholder = data.token_set ? 'Токен сохранён. Новый заменит его.' : '';
-    $('ded-text-clear').hidden = !data.token_set || provider === 'local';
+    $('ded-text-clear').hidden = !data.token_set;
     this.#fillingText = false;
     this.#showTextHint();
   }
 
-  /** Fixed addresses for llama.cpp and DeepSeek. A custom address stays editable. */
-  #applyTextProvider(savedBase) {
-    const provider = $('ded-text-provider').value === 'deepseek' || $('ded-text-provider').value === 'custom'
-      ? $('ded-text-provider').value
-      : 'local';
-    const base = $('ded-text-base');
-    base.readOnly = provider !== 'custom';
-    if (provider === 'local') base.value = TEXT_BASES.local;
-    else if (provider === 'deepseek') base.value = TEXT_BASES.deepseek;
-    else base.value = typeof savedBase === 'string' && savedBase ? savedBase : (this.#customTextBase || '');
-    $('ded-text-token-field').hidden = provider === 'local';
-    if (provider === 'local') $('ded-text-clear').hidden = true;
+  #fillLocalModels(models, selected) {
+    const select = $('ded-text-model');
+    const preferred = selected || this.#localModelKeep || select.value;
+    select.replaceChildren();
+    let readyId = '';
+    for (const model of models) {
+      if ((model.provider || 'local') !== 'local') continue;
+      const option = document.createElement('option');
+      const label = model.label || model.id;
+      let text = label;
+      if (model.ready !== 'true') {
+        text += model.present === 'true' ? ' - не загружена' : ' - нет файла';
+      } else if (!readyId) {
+        readyId = model.id;
+      }
+      option.value = model.id;
+      option.textContent = text;
+      option.dataset.label = label;
+      option.dataset.detail = model.detail || '';
+      option.dataset.ready = model.ready || '';
+      select.append(option);
+    }
+    const ids = [...select.options].map((option) => option.value);
+    if (ids.includes(preferred)) select.value = preferred;
+    else if (readyId) select.value = readyId;
   }
 
-  #fillTextModels(models, selected) {
-    const select = $('ded-text-model');
-    const keep = selected || select.value;
+  #fillApiModels(models, selected) {
+    const select = $('ded-text-api');
+    const items = models.filter((model) => model.provider && model.provider !== 'local');
     select.replaceChildren();
-    const groups = [
-      ['На этом компьютере', models.filter((model) => (model.provider || 'local') === 'local')],
-      ['По API', models.filter((model) => model.provider && model.provider !== 'local')],
-    ];
-    for (const [title, items] of groups) {
-      if (!items.length) continue;
-      const group = document.createElement('optgroup');
-      group.label = title;
-      for (const model of items) {
-        const option = document.createElement('option');
-        option.value = model.id;
-        const provider = model.provider || 'local';
-        let text = model.label || model.id;
-        if (provider === 'local' && model.ready !== 'true') {
-          text += model.present === 'true' ? ' - не загружена' : ' - нет файла';
-        }
-        option.textContent = text;
-        option.dataset.detail = model.detail || '';
-        option.dataset.provider = model.provider || '';
-        option.dataset.ready = model.ready || '';
-        group.append(option);
-      }
-      select.append(group);
+    if (!items.length) {
+      const option = document.createElement('option');
+      option.value = '';
+      option.textContent = 'Нет моделей';
+      select.append(option);
+      return;
     }
-    if ([...select.options].some((option) => option.value === keep)) select.value = keep;
+    for (const model of items) {
+      const option = document.createElement('option');
+      option.value = model.id;
+      option.textContent = model.id;
+      option.dataset.label = model.id;
+      option.dataset.detail = model.detail || '';
+      select.append(option);
+    }
+    const ids = items.map((model) => model.id);
+    const preferred = selected || this.#apiModelKeep;
+    const fallback = ids.find((id) => id.toLowerCase() === 'deepseek-v4-flash')
+      || ids.find((id) => id.toLowerCase().includes('deepseek'))
+      || ids[0];
+    select.value = ids.includes(preferred) ? preferred : fallback;
   }
 
   #showTextHint() {
+    if (this.#textSource() === 'api') {
+      const option = $('ded-text-api').selectedOptions[0];
+      $('ded-text-api-hint').textContent = option?.value
+        ? (option.dataset.detail || 'Эта модель отвечает по указанному адресу.')
+        : 'Список пуст, пока не сохранены адрес и токен.';
+      return;
+    }
     const option = $('ded-text-model').selectedOptions[0];
     $('ded-text-model-hint').textContent = option?.dataset.detail
       || 'Она читает фразу и историю разговора, затем отдаёт текст голосу.';
+  }
+
+  async #chooseTextSource() {
+    if (this.#fillingText) return;
+    const source = this.#textSource();
+    this.#applyTextSource(source);
+    this.#showTextHint();
+    this.#textError('');
+    $('talk-error').hidden = true;
+    if (source === 'api') {
+      const model = $('ded-text-api').value;
+      if (!model || !$('ded-text-base').value.trim() || !this.#textTokenSet) {
+        this.#apiNeeded();
+        return;
+      }
+      await this.#postText({ provider: 'api', model });
+      return;
+    }
+    const option = $('ded-text-model').selectedOptions[0];
+    if (!option?.value || option.dataset.ready !== 'true') {
+      this.#textError(option?.dataset.detail || 'Эта модель сейчас не отвечает на компьютере.');
+      return;
+    }
+    await this.#postText({ provider: 'local', model: option.value });
   }
 
   async #chooseTextModel() {
@@ -708,20 +787,28 @@ export class TalkPanel {
     this.#showTextHint();
     this.#textError('');
     const option = $('ded-text-model').selectedOptions[0];
-    const provider = option?.dataset.provider || '';
-    if ((provider || 'local') === 'local' && option?.dataset.ready !== 'true') {
+    if (!option?.value || option.dataset.ready !== 'true') {
       this.#textError(option?.dataset.detail || 'Эта модель сейчас не отвечает.');
-      if (this.#textModelKeep) $('ded-text-model').value = this.#textModelKeep;
+      if (this.#localModelKeep) $('ded-text-model').value = this.#localModelKeep;
       this.#showTextHint();
       return;
     }
-    if (provider && provider !== 'local' && !this.#textTokenSet) {
-      $('talk-text-agent').open = true;
-      $('ded-text-provider').value = provider;
-      this.#applyTextProvider();
+    await this.#postText({ provider: 'local', model: option.value });
+  }
+
+  async #chooseApiModel() {
+    if (this.#fillingText) return;
+    this.#showTextHint();
+    this.#textError('');
+    const model = $('ded-text-api').value;
+    if (!model) {
+      this.#apiNeeded();
+      return;
     }
-    const body = { model: $('ded-text-model').value };
-    if (provider) body.provider = provider;
+    await this.#postText({ provider: 'api', model });
+  }
+
+  async #postText(body) {
     try {
       const res = await fetch('/api/text-agent', {
         method: 'POST',
@@ -730,10 +817,10 @@ export class TalkPanel {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      this.#textModelKeep = $('ded-text-model').value;
       this.#fillTextAgent(data);
     } catch (e) {
-      if (this.#textModelKeep) $('ded-text-model').value = this.#textModelKeep;
+      if (body.provider === 'local' && this.#localModelKeep) $('ded-text-model').value = this.#localModelKeep;
+      if (body.provider === 'api' && this.#apiModelKeep) $('ded-text-api').value = this.#apiModelKeep;
       this.#showTextHint();
       this.#textError(e.message || 'Не удалось выбрать модель');
     }
@@ -741,14 +828,19 @@ export class TalkPanel {
 
   async #saveTextAgent() {
     this.#textError('');
+    const base = $('ded-text-base').value.trim();
+    const token = $('ded-text-token').value.trim();
+    if (!base || (!token && !this.#textTokenSet)) {
+      this.#apiNeeded();
+      return;
+    }
     const body = {
-      provider: $('ded-text-provider').value,
-      base_url: $('ded-text-base').value,
-      model: $('ded-text-model').value,
+      provider: 'api',
+      base_url: base,
       extra: $('ded-text-extra').value,
       refresh: true,
     };
-    const token = $('ded-text-token').value.trim();
+    if ($('ded-text-api').value) body.model = $('ded-text-api').value;
     if (token) body.token = token;
     $('ded-text-save').disabled = true;
     try {
@@ -760,6 +852,7 @@ export class TalkPanel {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       this.#fillTextAgent(data);
+      $('talk-error').hidden = true;
     } catch (e) {
       this.#textError(e.message || 'Не удалось сохранить подключение');
     } finally {

@@ -170,11 +170,26 @@
                 <p class="hint" id="ded-asr-hint">Это слух звонка. Модели speech.cpp выбираются на вкладке «Разобрать».</p>
               </div>
               <div class="field wide">
-                <label for="ded-text-model">Текстовая модель</label>
+                <label for="ded-text-source">Откуда текст</label>
+                <select id="ded-text-source" aria-describedby="ded-text-source-hint">
+                  <option value="local">На этом компьютере</option>
+                  <option value="api">По API</option>
+                </select>
+                <p class="hint" id="ded-text-source-hint">Компьютер или API. Это не имя сервиса. По API звонок не начнётся без адреса и токена.</p>
+              </div>
+              <div class="field wide" id="ded-text-local-field">
+                <label for="ded-text-model">Модель на компьютере</label>
                 <select id="ded-text-model" aria-describedby="ded-text-model-hint">
                   <option value="">Загрузка моделей…</option>
                 </select>
-                <p class="hint" id="ded-text-model-hint">Каталог чатов по имени. Отвечает та, что уже загружена. Ниже модели по API.</p>
+                <p class="hint" id="ded-text-model-hint">Каталог чатов по имени. Отвечает та, что уже загружена.</p>
+              </div>
+              <div class="field wide" id="ded-text-api-field" hidden>
+                <label for="ded-text-api">Модель по API</label>
+                <select id="ded-text-api" aria-describedby="ded-text-api-hint">
+                  <option value="">Нет моделей</option>
+                </select>
+                <p class="hint" id="ded-text-api-hint">Список id после сохранения адреса и токена. Пока его нет, звонок по API не уходит на модель компьютера.</p>
               </div>
               <div class="field wide">
                 <label for="ded-voice">Голос</label>
@@ -205,21 +220,13 @@
               <p class="error" id="ded-asr-error" role="alert" hidden></p>
             </details>
             <details class="more" id="talk-text-agent">
-              <summary>Подключение текстовой модели</summary>
+              <summary>Подключение API</summary>
               <div class="fields">
-                <div class="field">
-                  <label for="ded-text-provider">Сервис</label>
-                  <select id="ded-text-provider">
-                    <option value="local">На этом компьютере</option>
-                    <option value="deepseek">DeepSeek</option>
-                    <option value="custom">Свой адрес</option>
-                  </select>
-                </div>
                 <div class="field wide">
-                  <label for="ded-text-base">Адрес API</label>
-                  <input id="ded-text-base" spellcheck="false" autocomplete="off" value="http://127.0.0.1:8092/v1">
+                  <label for="ded-text-base">Адрес</label>
+                  <input id="ded-text-base" spellcheck="false" autocomplete="off">
                 </div>
-                <div class="field wide" id="ded-text-token-field" hidden>
+                <div class="field wide" id="ded-text-token-field">
                   <label for="ded-text-token">Токен</label>
                   <input id="ded-text-token" type="password" autocomplete="new-password" spellcheck="false">
                 </div>
@@ -233,7 +240,7 @@
                 <button type="button" id="ded-text-save">Сохранить и загрузить модели</button>
                 <button type="button" id="ded-text-clear" hidden>Забыть токен</button>
               </div>
-              <p class="hint">Каскад: распознавание, затем эта модель с историей разговора, затем голос. Для звонка лучше обычная chat-модель, не reasoner.</p>
+              <p class="hint">Адрес пустой, пока его не впишете. Он ничем не подменяется. После сохранения приходит список id. Если среди них есть deepseek-v4-flash, для звонка берётся он, иначе другой id, в котором есть deepseek.</p>
               <p class="error" id="ded-text-error" role="alert" hidden></p>
             </details>
           </div>
