@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -22,6 +23,79 @@ TOKEN_PATH = PERSONA_DIR / "text-agent.token"
 LOCAL_BASE = "http://127.0.0.1:8092/v1"
 DEEPSEEK_BASE = "https://api.deepseek.com/v1"
 PROVIDERS = ("local", "deepseek", "custom")
+# Имена как в каталоге чатов: пользователь выбирает модель, а не слово «локальная».
+DEEPSEEK_CHOICES: tuple[dict[str, str], ...] = (
+    {
+        "id": "deepseek-chat",
+        "label": "DeepSeek Chat",
+        "detail": "По API. Короткий ответ и память этого звонка.",
+    },
+    {
+        "id": "deepseek-reasoner",
+        "label": "DeepSeek Reasoner",
+        "detail": "По API. Долго думает, для живого звонка обычно не подходит.",
+    },
+)
+
+
+@dataclass(frozen=True)
+class LocalChat:
+    """Чат-модель каталога. Файл ищется в models/ по имени, без скачивания."""
+
+    id: str
+    label: str
+    detail: str
+    filename: str
+    params: str
+
+
+# Тот же набор, что у чата DotAudio: от лёгкой к тяжёлой. В списке они есть всегда.
+# Отвечать может только та, чей файл сейчас загружен в llama.cpp.
+LOCAL_CHATS: tuple[LocalChat, ...] = (
+    LocalChat(
+        "qwen3-1.7b",
+        "Qwen3 1.7B",
+        "Лёгкая, отвечает и на слабом процессоре",
+        "Qwen3-1.7B-Q4_K_M.gguf",
+        "1,7 млрд параметров",
+    ),
+    LocalChat(
+        "vikhr-gemma-2b",
+        "Vikhr Gemma 2B",
+        "Дообучена на русском, без режима размышления",
+        "Vikhr-Gemma-2B-instruct-Q4_K_M.gguf",
+        "2,6 млрд параметров",
+    ),
+    LocalChat(
+        "qwen3-4b",
+        "Qwen3 4B",
+        "Обычная: держит контекст звонка и русский",
+        "Qwen3-4B-Q4_K_M.gguf",
+        "4 млрд параметров",
+    ),
+    LocalChat(
+        "gemma-3-4b",
+        "Gemma 3 4B",
+        "Обычная, без размышления: короче и предсказуемее",
+        "gemma-3-4b-it-Q4_K_M.gguf",
+        "4,3 млрд параметров",
+    ),
+    LocalChat(
+        "qwen3-8b",
+        "Qwen3 8B",
+        "Точная: лучше держит длинный разговор",
+        "Qwen3-8B-Q4_K_M.gguf",
+        "8 млрд параметров",
+    ),
+    LocalChat(
+        "qwen3-14b",
+        "Qwen3 14B",
+        "Тяжёлая: для машины с большой видеопамятью",
+        "Qwen3-14B-Q4_K_M.gguf",
+        "14 млрд параметров",
+    ),
+)
+DEFAULT_LOCAL_ID = "qwen3-4b"
 
 _MAX_MODELS = 250
 _MAX_MODEL_ID = 200
@@ -34,6 +108,7 @@ _REMOTE_CHAT_TIMEOUT = 45
 _UI_FORBIDDEN = 0x1
 
 _LOCK = threading.Lock()
+_local_cache: tuple[float, list[dict[str, str]]] | None = None
 
 
 class TextAgentError(RuntimeError):
@@ -58,7 +133,8 @@ def public_settings() -> dict:
     """Настройки для страницы. Токена в словаре нет, только признак token_set."""
     with _LOCK:
         settings = _read_settings()
-        return _public(settings, _token_is_set())
+        token_set = _token_is_set()
+    return _public(settings, token_set, choice_list(settings, token_set))
 
 
 def save_settings(data: dict) -> dict:
@@ -72,7 +148,10 @@ def save_settings(data: dict) -> dict:
             raise ValueError("Неизвестный провайдер текстовой модели")
         base_url = canonical_base(provider, data.get("base_url", current["base_url"]))
         extra = _clean_extra(data.get("extra", current["extra"]))
-        model = _clean_model(data.get("model", current["model"])) or current["model"]
+        # Модель из списка сама выбирает сервис. Сохранение подключения без новой
+        # модели оставляет сервис, который прислала форма, и подставляет его модель.
+        model_sent = _clean_model(data.get("model")) if "model" in data else ""
+        model = model_sent or current["model"] or (DEFAULT_LOCAL_ID if provider == "local" else "")
 
         clear_token = False
         new_token: str | None = None
@@ -87,9 +166,7 @@ def save_settings(data: dict) -> dict:
             else:
                 clear_token = True
 
-        provider_changed = provider != current["provider"]
-        base_changed = base_url != current["base_url"]
-        refresh = bool(data.get("refresh")) or provider_changed or base_changed or new_token is not None
+        refresh = bool(data.get("refresh")) or new_token is not None
         models = list(current["models"])
         if refresh:
             token = new_token
@@ -104,13 +181,32 @@ def save_settings(data: dict) -> dict:
                     raise
                 raise
 
+        if model_sent and not refresh:
+            provider, base_url, model = _align_choice(provider, base_url, model, models)
+        else:
+            provider, base_url, model = _snap_to_provider(provider, base_url, model, models)
+        choices = choice_list(
+            {"provider": provider, "models": models, "model": model, "base_url": base_url, "extra": extra},
+            _token_is_set() or new_token is not None,
+        )
+        if model == "local":
+            ready = _ready_local(choices)
+            if ready is None:
+                raise ValueError("На этом компьютере сейчас не отвечает ни одна текстовая модель.")
+            model = ready["id"]
         known = {item["id"] for item in models}
+        known.update(item["id"] for item in choices)
         if model not in known:
             if data.get("model") and not refresh:
                 raise ValueError("Неизвестная текстовая модель")
             model = models[0]["id"] if models else ""
         if not model:
             raise ValueError("Выберите текстовую модель")
+        picked = next((item for item in choices if item["id"] == model), None)
+        if picked and picked.get("provider") == "local" and picked.get("ready") != "true":
+            raise ValueError(
+                "Эта модель сейчас не отвечает на компьютере. Выберите загруженную или модель по API."
+            )
 
         if new_token is not None:
             _write_token(new_token)
@@ -125,22 +221,36 @@ def save_settings(data: dict) -> dict:
             "extra": extra,
         }
         _write_settings(saved)
-        return _public(saved, _token_is_set())
+        token_set = _token_is_set()
+        return _public(saved, token_set, choice_list(saved, token_set))
 
 
 def resolve_route(model_id: str | None) -> Route:
-    """Модель звонка: из запроса, если она есть в сохранённом списке, иначе текущая."""
+    """Модель звонка из каталога. «local» означает ту, что сейчас отвечает на компьютере."""
     with _LOCK:
         settings = _read_settings()
-    chosen = _clean_model(model_id) or settings["model"]
-    known = {item["id"] for item in settings["models"]}
-    if settings["model"]:
-        known.add(settings["model"])
-    if settings["provider"] == "local":
-        known.add("local")
-    if not chosen or chosen not in known:
+        token_set = _token_is_set()
+    choices = choice_list(settings, token_set)
+    by_id = {item["id"]: item for item in choices}
+    chosen = _clean_model(model_id) or settings["model"] or "local"
+    if chosen == "local":
+        ready = _ready_local(choices)
+        chosen = ready["id"] if ready else ""
+    item = by_id.get(chosen)
+    if item is None and chosen == settings["model"]:
+        item = {"id": chosen, "provider": settings["provider"], "ready": "true"}
+    if not item or not item.get("id"):
         raise ValueError("Неизвестная текстовая модель")
-    return Route(settings["provider"], settings["base_url"], chosen, settings["extra"])
+    if item.get("provider") == "local" and item.get("ready") != "true":
+        raise ValueError("Эта модель сейчас не отвечает на компьютере. Выберите загруженную или модель по API.")
+    provider = str(item.get("provider") or settings["provider"])
+    if provider == "deepseek":
+        base_url = DEEPSEEK_BASE
+    elif provider == "local":
+        base_url = LOCAL_BASE
+    else:
+        base_url = settings["base_url"]
+    return Route(provider, base_url, str(item["id"]), settings["extra"])
 
 
 def current_route() -> Route:
@@ -201,7 +311,7 @@ def redact(text: str, token: str | None) -> str:
 
 
 def fetch_models(provider: str, base_url: str, token: str | None) -> list[dict[str, str]]:
-    """GET {base}/models. Локальный сервис без списка заменяется одной моделью local."""
+    """GET {base}/models. Пустой список локального сервиса не подменяется безымянной моделью."""
     try:
         payload = _request_json(
             "GET",
@@ -214,26 +324,34 @@ def fetch_models(provider: str, base_url: str, token: str | None) -> list[dict[s
         raise
     except TextAgentError:
         if provider == "local":
-            return [{"id": "local", "label": "Локальная"}]
+            return []
         raise
     models = parse_models(payload)
     if models:
         return models
     if provider == "local":
-        return [{"id": "local", "label": "Локальная"}]
+        return []
     raise TextAgentError("Сервис не прислал ни одной модели")
 
 
 def complete(messages: list[dict[str, str]], route: Route) -> tuple[str, str | None]:
     """Один ответ chat/completions. Токен читается с диска и в Route не кладётся."""
     token = None
+    model_name = route.model
     if route.provider != "local":
         with _LOCK:
             token = _read_token()
         if not token:
             raise TextAgentError("Нет токена текстовой модели. Сохраните его в подключении.")
+    else:
+        match = next((item for item in list_local_models() if item.get("id") == route.model), None)
+        model_name = str((match or {}).get("api_model") or "")
+        if not match or match.get("ready") != "true" or not model_name:
+            raise TextAgentError(
+                "Эта текстовая модель сейчас не загружена. Выберите ту, что отвечает, или модель по API."
+            )
     payload = {
-        "model": route.model,
+        "model": model_name,
         "messages": messages,
         "max_tokens": 80,
         "temperature": 0.35,
@@ -337,23 +455,204 @@ def _request_json(method: str, url: str, token: str | None, payload: dict | None
         raise TextAgentError("Сервис вернул не JSON") from exc
 
 
-def _public(settings: dict, token_set: bool) -> dict:
+def _public(settings: dict, token_set: bool, choices: list[dict[str, str]] | None = None) -> dict:
+    models = list(choices) if choices is not None else list(settings["models"])
+    model = settings["model"]
+    if model in {"", "local"}:
+        ready = _ready_local(models)
+        if ready:
+            model = ready["id"]
+        elif any(item.get("id") == DEFAULT_LOCAL_ID for item in models):
+            model = DEFAULT_LOCAL_ID
     return {
         "provider": settings["provider"],
         "base_url": settings["base_url"],
-        "model": settings["model"],
-        "models": list(settings["models"]),
+        "model": model,
+        "models": models,
         "extra": settings["extra"],
         "token_set": token_set,
     }
+
+
+def choice_list(settings: dict, token_set: bool) -> list[dict[str, str]]:
+    """Каталог чатов по имени и модели API в одном списке."""
+    local = list_local_models()
+    remote: list[dict[str, str]] = []
+    if settings.get("provider") == "custom":
+        for item in settings.get("models") or []:
+            model_id = str(item.get("id") or "")
+            if not model_id or model_id in {row["id"] for row in local}:
+                continue
+            remote.append({
+                "id": model_id,
+                "label": str(item.get("label") or model_id),
+                "detail": "Свой адрес.",
+                "provider": "custom",
+                "ready": "true" if token_set else "",
+            })
+    else:
+        seen = {item["id"] for item in DEEPSEEK_CHOICES}
+        for item in DEEPSEEK_CHOICES:
+            detail = item["detail"]
+            if not token_set:
+                detail += " Сначала сохраните токен."
+            remote.append({
+                "id": item["id"],
+                "label": item["label"],
+                "detail": detail,
+                "provider": "deepseek",
+                "ready": "true" if token_set else "",
+            })
+        if settings.get("provider") == "deepseek":
+            for item in settings.get("models") or []:
+                model_id = str(item.get("id") or "")
+                if not model_id or model_id in seen:
+                    continue
+                seen.add(model_id)
+                remote.append({
+                    "id": model_id,
+                    "label": str(item.get("label") or model_id),
+                    "detail": "По API DeepSeek.",
+                    "provider": "deepseek",
+                    "ready": "true" if token_set else "",
+                })
+    return local + remote
+
+
+def list_local_models() -> list[dict[str, str]]:
+    """Весь каталог чатов. Готова только модель, которую сейчас держит llama.cpp."""
+    global _local_cache
+    now = time.monotonic()
+    if _local_cache is not None and now - _local_cache[0] < 15:
+        return [dict(item) for item in _local_cache[1]]
+    running: list[str] = []
+    try:
+        payload = _request_json("GET", LOCAL_BASE.rstrip("/") + "/models", None, None, 5)
+        running = [item["id"] for item in parse_models(payload)]
+    except TextAgentError:
+        running = []
+    models = local_choices(running, _disk_chat_names())
+    _local_cache = (now, models)
+    return [dict(item) for item in models]
+
+
+def local_choices(running_ids: list[str], on_disk: set[str]) -> list[dict[str, str]]:
+    """Имена каталога и состояние: отвечает, файл есть, файла нет."""
+    running_by_name: dict[str, str] = {}
+    for model_id in running_ids:
+        name = Path(str(model_id).replace("\\", "/")).name.casefold()
+        if name and name not in running_by_name:
+            running_by_name[name] = model_id
+    disk = {name.casefold() for name in on_disk}
+    rows: list[dict[str, str]] = []
+    known = {chat.filename.casefold() for chat in LOCAL_CHATS}
+    for name, model_id in running_by_name.items():
+        if name in known:
+            continue
+        label, about = _human_local(model_id)
+        rows.append({
+            "id": model_id,
+            "label": label,
+            "detail": f"{about} Сейчас отвечает на этом компьютере.",
+            "provider": "local",
+            "ready": "true",
+            "present": "true",
+            "api_model": model_id,
+        })
+    for chat in LOCAL_CHATS:
+        api = running_by_name.get(chat.filename.casefold(), "")
+        present = bool(api) or chat.filename.casefold() in disk
+        if api:
+            state = "Сейчас отвечает на этом компьютере."
+            ready = "true"
+        elif present:
+            state = "Файл есть, но сейчас загружена другая модель."
+            ready = ""
+        else:
+            state = "Файла нет в папке models."
+            ready = ""
+        rows.append({
+            "id": chat.id,
+            "label": chat.label,
+            "detail": f"{chat.detail}. {chat.params}. {state}",
+            "provider": "local",
+            "ready": ready,
+            "present": "true" if present else "",
+            "api_model": api,
+        })
+    return rows
+
+
+def _disk_chat_names() -> set[str]:
+    root = Path(__file__).resolve().parents[1] / "models"
+    if not root.is_dir():
+        return set()
+    return {path.name for path in root.glob("*.gguf")}
+
+
+def _ready_local(choices: list[dict[str, str]]) -> dict[str, str] | None:
+    return next(
+        (item for item in choices if item.get("provider") == "local" and item.get("ready") == "true"),
+        None,
+    )
+
+
+def _human_local(model_id: str) -> tuple[str, str]:
+    name = Path(str(model_id).replace("\\", "/")).name
+    folded = name.casefold()
+    for chat in LOCAL_CHATS:
+        if chat.filename.casefold() == folded:
+            return chat.label, chat.detail + "."
+    stem = Path(name).stem
+    if stem:
+        return stem, "Файл на этом компьютере."
+    return "Модель на компьютере", "Файл на этом компьютере."
+
+
+def _snap_to_provider(provider: str, base_url: str, model: str, models: list[dict]) -> tuple[str, str, str]:
+    """Сервис из формы остаётся. Чужая модель заменяется моделью этого сервиса."""
+    deepseek_ids = {item["id"] for item in DEEPSEEK_CHOICES}
+    catalog_ids = {chat.id for chat in LOCAL_CHATS}
+    fetched = [str(item.get("id") or "") for item in models if item.get("id")]
+    if provider == "deepseek":
+        if model not in deepseek_ids and model not in fetched:
+            model = "deepseek-chat" if not fetched or "deepseek-chat" in fetched else fetched[0]
+        elif model in catalog_ids or model in {"", "local"}:
+            model = "deepseek-chat" if not fetched or "deepseek-chat" in fetched else fetched[0]
+        return "deepseek", DEEPSEEK_BASE, model
+    if provider == "local":
+        if model in deepseek_ids or model in {"", "local"} or model not in catalog_ids and not _is_file_model(model):
+            model = DEFAULT_LOCAL_ID
+        return "local", LOCAL_BASE, model
+    if fetched and model not in fetched:
+        model = fetched[0]
+    return provider, base_url, model
+
+
+def _is_file_model(model: str) -> bool:
+    lowered = model.lower()
+    return lowered.endswith(".gguf") or "\\" in model or "/" in model
+
+
+def _align_choice(provider: str, base_url: str, model: str, models: list[dict]) -> tuple[str, str, str]:
+    """Выбор модели из каталога сам ставит сервис, даже если форма прислала только id."""
+    deepseek_ids = {item["id"] for item in DEEPSEEK_CHOICES}
+    deepseek_ids.update(item["id"] for item in models if str(item.get("provider") or "") == "deepseek")
+    if model in deepseek_ids:
+        return "deepseek", DEEPSEEK_BASE, model
+    if model in {chat.id for chat in LOCAL_CHATS}:
+        return "local", LOCAL_BASE, model
+    if _is_file_model(model):
+        return "local", LOCAL_BASE, model
+    return provider, base_url, model
 
 
 def _defaults() -> dict:
     return {
         "provider": "local",
         "base_url": LOCAL_BASE,
-        "model": "local",
-        "models": [{"id": "local", "label": "Локальная"}],
+        "model": DEFAULT_LOCAL_ID,
+        "models": [],
         "extra": "",
     }
 
@@ -374,10 +673,8 @@ def _read_settings() -> dict:
         raise TextAgentError(f"В настройках битый адрес текстовой модели: {exc}") from exc
     models = parse_models(raw.get("models"))
     model = _clean_model(raw.get("model"))
-    if provider == "local" and not models:
-        models = [{"id": "local", "label": "Локальная"}]
     if not model:
-        model = models[0]["id"] if models else ("local" if provider == "local" else "")
+        model = models[0]["id"] if models else (DEFAULT_LOCAL_ID if provider == "local" else "")
     extra = raw.get("extra") if isinstance(raw.get("extra"), str) else ""
     return {
         "provider": provider,

@@ -114,7 +114,7 @@ export class DedCall {
     if (this.#running) return;
     this.#speaker = speaker || 'Дед Мороз';
     this.#childName = name || 'Ребёнок';
-    this.#textModelLabel = textModelLabel || textModel || 'Локальная';
+    this.#textModelLabel = textModelLabel || textModel || 'Текстовая модель';
     this.#t0 = performance.now();
     this.#lines = [];
     this.#childAt = 0;

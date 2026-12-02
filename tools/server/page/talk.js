@@ -20,7 +20,7 @@ const TEXT_BASES = {
   deepseek: 'https://api.deepseek.com/v1',
 };
 const TEXT_NAMES = {
-  local: 'Локальная llama.cpp',
+  local: 'На этом компьютере',
   deepseek: 'DeepSeek',
   custom: 'Свой адрес',
 };
@@ -86,6 +86,8 @@ export class TalkPanel {
   #recognitionName = '';
   #fillingText = false;
   #customTextBase = '';
+  #textTokenSet = false;
+  #textModelKeep = '';
 
   /** `busy(running)` follows the start and the end of each conversation, which the panel's tab shows. */
   constructor(busy) {
@@ -639,8 +641,10 @@ export class TalkPanel {
     $('ded-text-provider').value = provider;
     if (provider === 'custom') this.#customTextBase = data.base_url || '';
     $('ded-text-extra').value = data.extra || '';
+    this.#textTokenSet = Boolean(data.token_set);
     this.#applyTextProvider(data.base_url || '');
     this.#fillTextModels(data.models || [], data.model);
+    this.#textModelKeep = $('ded-text-model').value;
     $('ded-text-token').value = '';
     $('ded-text-token').placeholder = data.token_set ? 'Токен сохранён. Новый заменит его.' : '';
     $('ded-text-clear').hidden = !data.token_set || provider === 'local';
@@ -666,36 +670,71 @@ export class TalkPanel {
     const select = $('ded-text-model');
     const keep = selected || select.value;
     select.replaceChildren();
-    const list = models.length ? models : [{ id: 'local', label: 'Локальная' }];
-    for (const model of list) {
-      const option = document.createElement('option');
-      option.value = model.id;
-      option.textContent = model.label || model.id;
-      select.append(option);
+    const groups = [
+      ['На этом компьютере', models.filter((model) => (model.provider || 'local') === 'local')],
+      ['По API', models.filter((model) => model.provider && model.provider !== 'local')],
+    ];
+    for (const [title, items] of groups) {
+      if (!items.length) continue;
+      const group = document.createElement('optgroup');
+      group.label = title;
+      for (const model of items) {
+        const option = document.createElement('option');
+        option.value = model.id;
+        const provider = model.provider || 'local';
+        let text = model.label || model.id;
+        if (provider === 'local' && model.ready !== 'true') {
+          text += model.present === 'true' ? ' - не загружена' : ' - нет файла';
+        }
+        option.textContent = text;
+        option.dataset.detail = model.detail || '';
+        option.dataset.provider = model.provider || '';
+        option.dataset.ready = model.ready || '';
+        group.append(option);
+      }
+      select.append(group);
     }
     if ([...select.options].some((option) => option.value === keep)) select.value = keep;
   }
 
   #showTextHint() {
-    const provider = $('ded-text-provider').value;
-    const model = $('ded-text-model').selectedOptions[0]?.textContent || '';
-    $('ded-text-model-hint').textContent =
-      `${TEXT_NAMES[provider] || 'Текстовая модель'}: ${model}. Она читает фразу и историю, затем отдаёт текст голосу.`;
+    const option = $('ded-text-model').selectedOptions[0];
+    $('ded-text-model-hint').textContent = option?.dataset.detail
+      || 'Она читает фразу и историю разговора, затем отдаёт текст голосу.';
   }
 
   async #chooseTextModel() {
     if (this.#fillingText) return;
     this.#showTextHint();
     this.#textError('');
+    const option = $('ded-text-model').selectedOptions[0];
+    const provider = option?.dataset.provider || '';
+    if ((provider || 'local') === 'local' && option?.dataset.ready !== 'true') {
+      this.#textError(option?.dataset.detail || 'Эта модель сейчас не отвечает.');
+      if (this.#textModelKeep) $('ded-text-model').value = this.#textModelKeep;
+      this.#showTextHint();
+      return;
+    }
+    if (provider && provider !== 'local' && !this.#textTokenSet) {
+      $('talk-text-agent').open = true;
+      $('ded-text-provider').value = provider;
+      this.#applyTextProvider();
+    }
+    const body = { model: $('ded-text-model').value };
+    if (provider) body.provider = provider;
     try {
       const res = await fetch('/api/text-agent', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: $('ded-text-model').value }),
+        body: JSON.stringify(body),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      this.#textModelKeep = $('ded-text-model').value;
+      this.#fillTextAgent(data);
     } catch (e) {
+      if (this.#textModelKeep) $('ded-text-model').value = this.#textModelKeep;
+      this.#showTextHint();
       this.#textError(e.message || 'Не удалось выбрать модель');
     }
   }
