@@ -157,7 +157,8 @@ def save_settings(data: dict) -> dict:
                 clear_token = True
 
         refresh = bool(data.get("refresh")) or new_token is not None
-        models = [] if not base_url or base_url != current["base_url"] else list(current["models"])
+        # Пустой адрес не стирает уже загруженный список. Другой адрес — стирает, пока его не обновят.
+        models = [] if base_url != current["base_url"] else list(current["models"])
         if refresh:
             if not base_url:
                 raise ValueError(_API_NEEDS)
@@ -482,12 +483,17 @@ def _public(settings: dict, token_set: bool, choices: list[dict[str, str]] | Non
 
 
 def choice_list(settings: dict, token_set: bool) -> list[dict[str, str]]:
-    """Каталог на компьютере. Модели API есть только при непустом адресе и токене."""
+    """Каталог на компьютере и сохранённые id API. Без токена в списке только компьютер."""
     local = list_local_models()
-    if not token_set or not settings.get("base_url"):
+    if not token_set:
         return local
     taken = {row["id"] for row in local}
     remote: list[dict[str, str]] = []
+    detail = (
+        "Список с сохранённого адреса."
+        if settings.get("base_url")
+        else "Сохранённый список. Адрес ещё не вписан."
+    )
     for item in settings.get("models") or []:
         model_id = str(item.get("id") or "")
         if not model_id or model_id in taken:
@@ -496,7 +502,7 @@ def choice_list(settings: dict, token_set: bool) -> list[dict[str, str]]:
         remote.append({
             "id": model_id,
             "label": model_id,
-            "detail": "Список с сохранённого адреса.",
+            "detail": detail,
             "provider": "api",
             "ready": "true",
         })
@@ -685,11 +691,13 @@ def _read_settings() -> dict:
     raw_base = raw.get("base_url", "")
     if not isinstance(raw_base, str):
         raw_base = ""
+    dropped = _dropped_base(raw_base)
     try:
-        base_url = _stored_base(raw_base)
+        base_url = "" if dropped else _stored_base(raw_base)
     except ValueError as exc:
         raise TextAgentError(f"В настройках битый адрес текстовой модели: {exc}") from exc
-    models = [] if not base_url else parse_models(raw.get("models"))
+    # Старый подставленный адрес не тащит за собой свой список. Пустой адрес список не стирает.
+    models = [] if dropped else parse_models(raw.get("models"))
     model = _clean_model(raw.get("model"))
     catalog = {chat.id for chat in LOCAL_CHATS}
     if provider != "api":

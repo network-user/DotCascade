@@ -77,6 +77,7 @@ export class TalkPanel {
   #recognitionName = '';
   #fillingText = false;
   #textTokenSet = false;
+  #savedBase = '';
   #localModelKeep = '';
   #apiModelKeep = '';
 
@@ -637,15 +638,16 @@ export class TalkPanel {
   }
 
   /**
-   * Model id and the name written into the transcript. API without an address, a token or a model
-   * stops here, so the call cannot keep the computer model that used to stay selected.
+   * Model id and the name written into the transcript. API without a saved address, a token or a
+   * model stops here, so the call cannot keep the computer model that used to stay selected.
+   * A typed address counts only after «Сохранить и загрузить модели».
    */
   #textChoice() {
     if (this.#textSource() === 'api') {
-      const base = $('ded-text-base').value.trim();
       const option = $('ded-text-api').selectedOptions[0];
       const model = option?.value || '';
-      if (!base || !this.#textTokenSet || !model) {
+      const typed = $('ded-text-base').value.trim();
+      if (!model || !this.#textTokenSet || !this.#savedBase || typed !== this.#savedBase) {
         this.#apiNeeded();
         return null;
       }
@@ -663,12 +665,22 @@ export class TalkPanel {
   }
 
   #apiNeeded() {
-    const message = 'Для текста по API нужны адрес и токен.';
+    const typed = $('ded-text-base').value.trim();
+    let message = 'Для текста по API нужны адрес и токен.';
+    if (!this.#textTokenSet) {
+      message = 'Для текста по API нужен токен. Впишите его в «Подключение API».';
+    } else if (!$('ded-text-api').value) {
+      message = 'Список моделей пуст. Впишите адрес и нажмите «Сохранить и загрузить модели».';
+    } else if (!typed) {
+      message = 'Модель выбрана в «Модель по API». Впишите адрес в «Подключение API» и сохраните его.';
+    } else if (!this.#savedBase || typed !== this.#savedBase) {
+      message = 'Адрес ещё не сохранён. Нажмите «Сохранить и загрузить модели».';
+    }
     this.#textError(message);
     $('talk-text-agent').open = true;
     $('talk-error').textContent = message;
     $('talk-error').hidden = false;
-    if (!$('ded-text-base').value.trim()) $('ded-text-base').focus();
+    if (!typed) $('ded-text-base').focus();
   }
 
   #fillTextAgent(data) {
@@ -676,6 +688,7 @@ export class TalkPanel {
     $('ded-text-base').value = typeof data.base_url === 'string' ? data.base_url : '';
     $('ded-text-extra').value = data.extra || '';
     this.#textTokenSet = Boolean(data.token_set);
+    this.#savedBase = typeof data.base_url === 'string' ? data.base_url.trim() : '';
     const models = data.models || [];
     const source = data.provider === 'api' ? 'api' : 'local';
     $('ded-text-source').value = source;
@@ -748,9 +761,15 @@ export class TalkPanel {
   #showTextHint() {
     if (this.#textSource() === 'api') {
       const option = $('ded-text-api').selectedOptions[0];
-      $('ded-text-api-hint').textContent = option?.value
-        ? (option.dataset.detail || 'Эта модель отвечает по указанному адресу.')
-        : 'Список пуст, пока не сохранены адрес и токен.';
+      if (!option?.value) {
+        $('ded-text-api-hint').textContent = 'Список пуст. Адрес и токен вписываются в «Подключение API», затем «Сохранить и загрузить модели».';
+        return;
+      }
+      if (!this.#savedBase) {
+        $('ded-text-api-hint').textContent = 'Это выбор модели. Впишите адрес ниже и нажмите «Сохранить и загрузить модели», тогда звонок пойдёт на неё.';
+        return;
+      }
+      $('ded-text-api-hint').textContent = option.dataset.detail || 'Эта модель отвечает по указанному адресу.';
       return;
     }
     const option = $('ded-text-model').selectedOptions[0];
@@ -767,11 +786,13 @@ export class TalkPanel {
     $('talk-error').hidden = true;
     if (source === 'api') {
       const model = $('ded-text-api').value;
-      if (!model || !$('ded-text-base').value.trim() || !this.#textTokenSet) {
-        this.#apiNeeded();
+      const typed = $('ded-text-base').value.trim();
+      if (model && this.#textTokenSet && this.#savedBase && typed === this.#savedBase) {
+        await this.#postText({ provider: 'api', model });
         return;
       }
-      await this.#postText({ provider: 'api', model });
+      $('talk-text-agent').open = true;
+      if (!typed) $('ded-text-base').focus();
       return;
     }
     const option = $('ded-text-model').selectedOptions[0];

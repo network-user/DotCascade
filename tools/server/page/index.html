@@ -189,7 +189,7 @@
                 <select id="ded-text-api" aria-describedby="ded-text-api-hint">
                   <option value="">Нет моделей</option>
                 </select>
-                <p class="hint" id="ded-text-api-hint">Список id после сохранения адреса и токена. Пока его нет, звонок по API не уходит на модель компьютера.</p>
+                <p class="hint" id="ded-text-api-hint">Здесь выбирается модель по API. Уже загруженные id остаются в списке. Адрес вписывается ниже и сам не подставляется.</p>
               </div>
               <div class="field wide">
                 <label for="ded-voice">Голос</label>
@@ -240,7 +240,7 @@
                 <button type="button" id="ded-text-save">Сохранить и загрузить модели</button>
                 <button type="button" id="ded-text-clear" hidden>Забыть токен</button>
               </div>
-              <p class="hint">Адрес пустой, пока его не впишете. Он ничем не подменяется. После сохранения приходит список id. Если среди них есть deepseek-v4-flash, для звонка берётся он, иначе другой id, в котором есть deepseek.</p>
+              <p class="hint">Адрес пустой, пока его не впишете. Он ничем не подменяется. Выбор среди моделей — список «Модель по API» выше. Сохранение обновляет этот список с адреса. Уже выбранный id остаётся, если сервис прислал его снова. Если id не выбран, берётся deepseek-v4-flash, иначе другой id, в котором есть deepseek.</p>
               <p class="error" id="ded-text-error" role="alert" hidden></p>
             </details>
           </div>

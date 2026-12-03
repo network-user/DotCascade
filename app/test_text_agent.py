@@ -318,6 +318,48 @@ class TextAgentTests(unittest.TestCase):
         self.assertIn("адрес", message)
         self.assertIn("токен", message)
 
+    def test_saved_models_stay_visible_without_address(self) -> None:
+        text_agent.SETTINGS_PATH.write_text(
+            json.dumps(
+                {
+                    "provider": "api",
+                    "base_url": "",
+                    "model": "deepseek-v4-pro",
+                    "models": [
+                        {"id": "deepseek-v4-pro", "label": "deepseek-v4-pro"},
+                        {"id": "other-model", "label": "other-model"},
+                    ],
+                    "extra": "",
+                }
+            ),
+            encoding="utf-8",
+        )
+        hidden = text_agent.public_settings()
+        self.assertEqual("", hidden["base_url"])
+        self.assertEqual(
+            [],
+            [item for item in hidden["models"] if item.get("provider") == "api"],
+        )
+        text_agent.TOKEN_PATH.write_bytes(b"enc:sk-test")
+        shown = text_agent.public_settings()
+        self.assertEqual("", shown["base_url"])
+        self.assertEqual("deepseek-v4-pro", shown["model"])
+        self.assertEqual(
+            ["deepseek-v4-pro", "other-model"],
+            [item["id"] for item in shown["models"] if item.get("provider") == "api"],
+        )
+        with self.assertRaises(ValueError) as caught:
+            text_agent.resolve_route("other-model")
+        self.assertIn("адрес", str(caught.exception))
+        picked = text_agent.save_settings({"provider": "api", "model": "other-model"})
+        self.assertEqual("api", picked["provider"])
+        self.assertEqual("other-model", picked["model"])
+        self.assertEqual("", picked["base_url"])
+        self.assertEqual(
+            ["deepseek-v4-pro", "other-model"],
+            [item["id"] for item in picked["models"] if item.get("provider") == "api"],
+        )
+
     def test_api_list_shows_ids(self) -> None:
         text_agent.fetch_models = lambda provider, base, token: [
             {"id": "deepseek-v4-flash", "label": "Не имя сервиса"},
