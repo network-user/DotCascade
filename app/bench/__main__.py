@@ -35,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
     run = sub.add_parser("run", help="прогнать WAV-реплики выбранным профилем")
     run.add_argument("--profile", required=True)
     run.add_argument("--turns", required=True, type=Path)
-    run.add_argument("--card", type=Path, default=REPO_ROOT / "persona" / "call.json")
+    run.add_argument("--card", type=Path, default=REPO_ROOT / "app" / "bench" / "demo-card.json")
     run.add_argument("--out", type=Path, default=REPO_ROOT / "out" / "bench")
     run.add_argument(
         "--allow-missing",
