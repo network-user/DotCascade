@@ -1,0 +1,46 @@
+"""Матрица прогонов. Один JSON, профили на него только ссылаются."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+MATRIX_PATH = Path(__file__).with_name("matrix.json")
+KINDS = frozenset({"cascade", "haru", "personaplex", "moshi", "qwen-omni", "freeze", "manual", "remote-text"})
+
+
+class CatalogError(RuntimeError):
+    """Матрица противоречит сама себе."""
+
+
+def load_catalog(path: Path | None = None) -> dict:
+    """Читает матрицу и отказывается от битой ссылки, а не пропускает её."""
+    raw = json.loads((path or MATRIX_PATH).read_text(encoding="utf-8"))
+    profiles = raw.get("profiles")
+    runs = raw.get("runs")
+    if not isinstance(profiles, dict) or not isinstance(runs, list):
+        raise CatalogError("В матрице нет объектов profiles и runs")
+    seen: set[str] = set()
+    for run in runs:
+        run_id = str(run.get("id") or "")
+        kind = str(run.get("kind") or "")
+        if not run_id or run_id in seen:
+            raise CatalogError(f"Повтор или пустой id прогона: {run_id!r}")
+        seen.add(run_id)
+        if kind not in KINDS:
+            raise CatalogError(f"Неизвестный вид прогона {run_id}: {kind}")
+        named = run.get("profiles")
+        if not isinstance(named, list) or not named:
+            raise CatalogError(f"У прогона {run_id} нет профилей")
+        for name in named:
+            if name not in profiles:
+                raise CatalogError(f"Прогон {run_id} ссылается на неизвестный профиль {name}")
+    return raw
+
+
+def runs_for(catalog: dict, profile: str) -> list[dict]:
+    """Прогоны одного профиля в порядке матрицы."""
+    if profile not in catalog["profiles"]:
+        known = ", ".join(catalog["profiles"])
+        raise CatalogError(f"Нет профиля {profile}. В матрице есть: {known}")
+    return [run for run in catalog["runs"] if profile in run["profiles"]]

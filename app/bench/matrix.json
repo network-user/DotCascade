@@ -1,0 +1,149 @@
+{
+  "profiles": {
+    "local": {
+      "title": "Домашняя RTX 3060, каскад как в scripts/run.ps1",
+      "page": "http://127.0.0.1:8765",
+      "speech_device": "gpu",
+      "timeout_s": 600
+    },
+    "cpu-i5": {
+      "title": "Intel Core i5-14500, 64 ГБ, без видеокарты",
+      "page": "http://127.0.0.1:8765",
+      "speech_device": "cpu",
+      "timeout_s": 1800
+    },
+    "gpu-instance": {
+      "title": "LowCostGPU, контейнер PyTorch, видеокарта от 24 ГБ",
+      "page": "http://127.0.0.1:8765",
+      "speech_device": "gpu",
+      "timeout_s": 900
+    },
+    "gpu-serverless": {
+      "title": "LowCostGPU serverless vLLM, на стороне только текст",
+      "timeout_s": 120
+    }
+  },
+  "runs": [
+    {
+      "id": "cascade-gigaam-rnnt-qwen4b-silero",
+      "kind": "cascade",
+      "title": "GigaAM v4 RNN-T, Qwen3-4B, Silero eugene",
+      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "asr": "gigaam:v4_rnnt",
+      "text_model": "qwen3-4b",
+      "voice": "silero:eugene"
+    },
+    {
+      "id": "cascade-gigaam-ctc-qwen4b-silero",
+      "kind": "cascade",
+      "title": "GigaAM v4 CTC, Qwen3-4B, Silero eugene",
+      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "asr": "gigaam:v4_ctc",
+      "text_model": "qwen3-4b",
+      "voice": "silero:eugene"
+    },
+    {
+      "id": "cascade-gigaam-multi-qwen4b-silero",
+      "kind": "cascade",
+      "title": "GigaAM multilingual v2, Qwen3-4B, Silero eugene",
+      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "asr": "gigaam:multilingual_v2_rnnt",
+      "text_model": "qwen3-4b",
+      "voice": "silero:eugene"
+    },
+    {
+      "id": "cascade-qwen-asr-qwen4b-silero",
+      "kind": "cascade",
+      "title": "Qwen3-ASR 0.6B, Qwen3-4B, Silero eugene",
+      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "asr": "speech:qwen3-asr",
+      "text_model": "qwen3-4b",
+      "voice": "silero:eugene"
+    },
+    {
+      "id": "cascade-gigaam-rnnt-qwen4b-qwen-voice",
+      "kind": "cascade",
+      "title": "GigaAM v4 RNN-T, Qwen3-4B, Qwen uncle_fu",
+      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "asr": "gigaam:v4_rnnt",
+      "text_model": "qwen3-4b",
+      "voice": "qwen:uncle_fu"
+    },
+    {
+      "id": "haru-q4",
+      "kind": "haru",
+      "title": "Haru 4B Q4_K",
+      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "model": "haru-4b:q4_k",
+      "max_seconds": 120
+    },
+    {
+      "id": "haru-q5",
+      "kind": "haru",
+      "title": "Haru 4B Q5_K",
+      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "model": "haru-4b:q5_k",
+      "max_seconds": 120
+    },
+    {
+      "id": "haru-q6",
+      "kind": "haru",
+      "title": "Haru 4B Q6_K",
+      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "model": "haru-4b:q6_k",
+      "max_seconds": 120
+    },
+    {
+      "id": "haru-q8",
+      "kind": "haru",
+      "title": "Haru 4B Q8_0",
+      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "model": "haru-4b:q8_0",
+      "max_seconds": 120
+    },
+    {
+      "id": "personaplex",
+      "kind": "personaplex",
+      "title": "NVIDIA PersonaPlex, офлайн WAV",
+      "profiles": ["cpu-i5", "gpu-instance"]
+    },
+    {
+      "id": "moshi-file",
+      "kind": "moshi",
+      "title": "Kyutai Moshi, файл через moshi.run_inference",
+      "profiles": ["gpu-instance"]
+    },
+    {
+      "id": "qwen25-omni-3b",
+      "kind": "qwen-omni",
+      "title": "Qwen2.5-Omni 3B, короткий WAV",
+      "profiles": ["gpu-instance"]
+    },
+    {
+      "id": "freeze-omni",
+      "kind": "freeze",
+      "title": "Freeze-Omni, bin/inference.py",
+      "profiles": ["gpu-instance"]
+    },
+    {
+      "id": "llama-omni2",
+      "kind": "manual",
+      "title": "LLaMA-Omni2 не больше 7B",
+      "profiles": ["gpu-instance"],
+      "detail": "Два скрипта, не один WAV: llama_omni2/inference/run_llama_omni2.py --s2s и затем run_cosy2_decoder.py. Веса академические, некоммерческие. Русский не заявлен. 14B и 32B на 24 ГБ не закладываются."
+    },
+    {
+      "id": "glm4-voice",
+      "kind": "manual",
+      "title": "GLM-4-Voice 9B",
+      "profiles": ["gpu-instance"],
+      "detail": "В README нет входа одним файлом. Официально два процесса: model_server.py (--dtype int4 на 24 ГБ или bfloat16 на большей карте) и web_demo.py. Русский не заявлен, речь китайская и английская."
+    },
+    {
+      "id": "remote-text",
+      "kind": "remote-text",
+      "title": "Текст на OpenAI-совместимом URL, голос не синтезируется",
+      "profiles": ["gpu-serverless"]
+    }
+  ]
+}

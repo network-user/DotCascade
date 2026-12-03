@@ -1,0 +1,180 @@
+"""Прогон статьи без моделей: матрица, команды и два маленьких HTTP-сервера."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+import unittest
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import server
+from bench.catalog import load_catalog, runs_for
+from bench.commands import moshi_argv, personaplex_argv, talk_argv
+from bench.http_calls import complete_chat, encode_multipart
+from bench.lowcostgpu import SUGGESTED_GPU, plan_text
+from bench.report import Row, exit_code
+from bench.runner import BenchError, execute, list_turns, run_cell
+
+
+def _wav(path: Path) -> None:
+    with wave.open(str(path), "w") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(b"\x00\x00" * 160)
+
+
+class CatalogTests(unittest.TestCase):
+    def test_profiles_point_at_real_runs(self) -> None:
+        catalog = load_catalog()
+        self.assertIn("cpu-i5", catalog["profiles"])
+        self.assertIn("gpu-instance", catalog["profiles"])
+        self.assertIn("gpu-serverless", catalog["profiles"])
+        cpu = {run["id"] for run in runs_for(catalog, "cpu-i5")}
+        gpu = {run["id"] for run in runs_for(catalog, "gpu-instance")}
+        remote = [run["kind"] for run in runs_for(catalog, "gpu-serverless")]
+        self.assertIn("personaplex", cpu)
+        self.assertNotIn("moshi-file", cpu)
+        self.assertIn("moshi-file", gpu)
+        self.assertEqual(remote, ["remote-text"])
+
+    def test_commands_keep_one_utterance_and_the_child(self) -> None:
+        card = {"name": "Миша", "facts": "Любит динозавров.", "gift": "конструктор"}
+        wav = Path("child.wav")
+        out = Path("reply.wav")
+        talk = talk_argv("speech", "haru-4b:q4_k", wav, out, card, "cpu", 120)
+        spoken = " ".join(talk)
+        self.assertIn("--device", talk)
+        self.assertIn("cpu", talk)
+        self.assertIn("--speak-first=false", talk)
+        self.assertIn("Миша", spoken)
+        self.assertIn("конструктор", spoken)
+        self.assertEqual(talk[-2:], [str(out), str(wav)])
+        moshi = moshi_argv(wav, out, "cuda")
+        self.assertEqual(moshi[moshi.index("--batch-size") + 1], "1")
+        cpu_plex = personaplex_argv(wav, out, Path("reply.json"), card, "cpu")
+        gpu_plex = personaplex_argv(wav, out, Path("reply.json"), card, "cuda")
+        self.assertIn("--cpu-offload", cpu_plex)
+        self.assertNotIn("--cpu-offload", gpu_plex)
+        self.assertIn("--input-wav", cpu_plex)
+
+    def test_gpu_plan_does_not_carry_a_key(self) -> None:
+        text = plan_text()
+        self.assertIn(SUGGESTED_GPU, text)
+        self.assertIn("On-demand", text)
+        self.assertIn("Interruptible", text)
+        self.assertIn("BENCH_LLM_BASE", text)
+        self.assertNotIn("pg_live_", text)
+        self.assertNotIn("LOWCOSTGPU_API_KEY=", text)
+
+
+class WireTests(unittest.TestCase):
+    def test_turn_body_matches_the_page_parser(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "turn.wav"
+            _wav(wav)
+            body, content_type = encode_multipart("abc", wav)
+            boundary = content_type.split("boundary=", 1)[1]
+            parts = server._parse_multipart(body, boundary)
+        self.assertEqual(parts["session_id"][1], b"abc")
+        self.assertEqual(parts["file"][0], "turn.wav")
+        self.assertTrue(parts["file"][1].startswith(b"RIFF"))
+
+    def test_remote_text_redacts_the_key_and_polishes(self) -> None:
+        secret = "super-secret-token"
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                auth = self.headers.get("Authorization") or ""
+                if payload.get("model") == "leak":
+                    body = json.dumps({"error": auth}).encode("utf-8")
+                    self.send_response(401)
+                else:
+                    body = json.dumps({
+                        "choices": [{
+                            "message": {"content": "Хо-хо-хо! Привет. Какой у тебя любимый динозавр?"},
+                            "finish_reason": "stop",
+                        }]
+                    }).encode("utf-8")
+                    self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server_http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server_http.serve_forever, daemon=True)
+        thread.start()
+        host, port = server_http.server_address
+        base = f"http://127.0.0.1:{port}/v1"
+
+        def stop() -> None:
+            server_http.shutdown()
+            thread.join(timeout=2)
+            server_http.server_close()
+
+        self.addCleanup(stop)
+        with self.assertRaises(Exception) as caught:
+            complete_chat(base, "leak", [{"role": "user", "content": "привет"}], secret, 5)
+        self.assertNotIn(secret, str(caught.exception))
+
+        os.environ["BENCH_LLM_BASE"] = base
+        os.environ["BENCH_LLM_MODEL"] = "demo"
+        os.environ["BENCH_LLM_KEY"] = secret
+        self.addCleanup(os.environ.pop, "BENCH_LLM_BASE", None)
+        self.addCleanup(os.environ.pop, "BENCH_LLM_MODEL", None)
+        self.addCleanup(os.environ.pop, "BENCH_LLM_KEY", None)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            wav = folder / "01.wav"
+            _wav(wav)
+            wav.with_suffix(".txt").write_text("Привет, дедушка!", encoding="utf-8")
+            rows = run_cell(
+                "gpu-serverless",
+                {"timeout_s": 10},
+                {"id": "remote-text", "kind": "remote-text"},
+                {"name": "Миша", "facts": "Любит динозавров.", "gift": "конструктор"},
+                list_turns(folder),
+                folder / "out",
+            )
+        self.assertEqual(rows[0].status, "ok")
+        self.assertNotIn(secret, rows[0].answer_text)
+        self.assertNotIn("Хо-хо-хо! Хо-хо-хо!", rows[0].answer_text)
+        self.assertTrue(rows[0].answer_text)
+
+    def test_missing_turns_stop_before_a_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(BenchError):
+                execute(
+                    "local",
+                    Path(tmp) / "nope",
+                    Path(__file__).resolve().parents[1] / "persona" / "call.json",
+                    Path(tmp) / "out",
+                    False,
+                )
+
+    def test_manual_cell_is_a_note(self) -> None:
+        catalog = load_catalog()
+        run = next(item for item in catalog["runs"] if item["id"] == "glm4-voice")
+        rows = run_cell("gpu-instance", catalog["profiles"]["gpu-instance"], run, {
+            "name": "Миша", "facts": "Любит динозавров.", "gift": "конструктор",
+        }, [], Path("."))
+        self.assertEqual(rows[0].status, "noted")
+        self.assertIn("web_demo.py", rows[0].error)
+        self.assertEqual(exit_code(rows, False), 0)
+        missing = [Row("p", "r", "-", "unavailable", None, "", "", "", "нет", "")]
+        self.assertEqual(exit_code(missing, False), 1)
+        self.assertEqual(exit_code(missing, True), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
