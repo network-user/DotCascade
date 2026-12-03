@@ -240,6 +240,11 @@ class CpuDemoTests(unittest.TestCase):
         self.assertNotIn(token, details)
         self.assertIn("***", details)
 
+    def test_default_turns_are_kseniya(self) -> None:
+        self.assertEqual(cpu_demo.DEFAULT_TURNS.name, "kseniya")
+        with patch.dict("os.environ", {"BENCH_TURNS": ""}):
+            self.assertEqual(cpu_demo._turns_dir(None), cpu_demo.DEFAULT_TURNS)
+
     def test_status_prints_idle_for_empty_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "status.json"
