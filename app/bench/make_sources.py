@@ -1,4 +1,4 @@
-"""Четыре реплики каждым голосом Silero: WAV в out/bench/sources.
+"""Реплики из lines.json каждым голосом Silero: WAV в out/bench/sources.
 
 Запуск из корня репозитория: python app/bench/make_sources.py
 """
@@ -17,13 +17,22 @@ sys.path.insert(0, str(APP_DIR))
 
 from silero_voice import MODEL_PATH, SAMPLE_RATE, SPEAKERS, synthesize_pcm
 
-# Если lines.json нет, берутся эти четыре фразы и эти id.
+# Если lines.json нет, берутся эти фразы. Это демо, не запись ребёнка.
 LINES = (
-    ("01", "Алло? Это правда Дед Мороз?"),
-    ("02", "Меня зовут Миша. Я люблю динозавров."),
-    ("03", "А конструктор можно? Самый большой."),
-    ("04", "Ладно. Пока, дедушка!"),
+    ("01", "Алло? Дед Мороз, это правда ты?"),
+    ("02", "Привет! Меня зовут Маша. Я девочка."),
+    ("03", "Я ужасно люблю кукол. У меня есть Ляля, но она уже старенькая."),
+    ("04", "А можно мне куклу Барби? С длинными волосами."),
+    ("05", "Розовое платье хочу. И туфельки, ладно?"),
+    ("06", "Она будет со мной чай пить. Чашечки я уже расставила!"),
+    ("07", "А ещё я в садик хожу и рисую принцесс. Хочешь, расскажу?"),
+    ("08", "Дедушка, а в мешке снег не тает? Там тепло?"),
+    ("09", "Только Барби, хорошо? Не машинку и не конструктор."),
+    ("10", "Ладно. Пока, дедушка! Я тебя обнимаю."),
 )
+# Детского диктора в модели нет. У kseniya тон чуть выше и между фразами есть пауза.
+KSENIYA_PITCH = "+12%"
+KSENIYA_RATE = "102%"
 
 LINES_PATH = Path(__file__).resolve().parent / "sources" / "lines.json"
 OUT_DIR = ROOT / "out" / "bench" / "sources"
@@ -81,7 +90,12 @@ def main() -> None:
     for speaker in SPEAKERS:
         for line_id, text in lines:
             path = OUT_DIR / speaker / f"{line_id}.wav"
-            write_wav(path, synthesize_pcm(text, speaker))
+            if speaker == "kseniya":
+                pcm = synthesize_pcm(text, speaker, pitch=KSENIYA_PITCH, rate=KSENIYA_RATE)
+            else:
+                pcm = synthesize_pcm(text, speaker)
+            write_wav(path, pcm)
+            path.with_suffix(".txt").write_text(text + "\n", encoding="utf-8")
             size = path.stat().st_size
             manifest.append({
                 "speaker": speaker,
