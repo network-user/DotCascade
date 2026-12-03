@@ -135,7 +135,19 @@ class TextAgentTests(unittest.TestCase):
         saved = text_agent.save_settings({"model": "deepseek-reasoner"})
         self.assertEqual(first, text_agent.TOKEN_PATH.read_bytes())
         self.assertEqual("deepseek-reasoner", saved["model"])
+        self.assertEqual("https://api.example.com/v1", saved["base_url"])
         self.assertTrue(saved["token_set"])
+        again = text_agent.save_settings(
+            {
+                "base_url": "https://api.example.com/v1",
+                "model": "deepseek-reasoner",
+                "refresh": True,
+            }
+        )
+        self.assertEqual(first, text_agent.TOKEN_PATH.read_bytes())
+        self.assertEqual("https://api.example.com/v1", again["base_url"])
+        self.assertTrue(again["token_set"])
+        self.assertEqual("deepseek-reasoner", again["model"])
 
     def test_empty_token_forgets_secret(self) -> None:
         first = text_agent.save_settings(

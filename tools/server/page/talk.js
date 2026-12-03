@@ -640,7 +640,7 @@ export class TalkPanel {
   /**
    * Model id and the name written into the transcript. API without a saved address, a token or a
    * model stops here, so the call cannot keep the computer model that used to stay selected.
-   * A typed address counts only after «Сохранить и загрузить модели».
+   * A typed address counts only after «Сохранить».
    */
   #textChoice() {
     if (this.#textSource() === 'api') {
@@ -667,28 +667,34 @@ export class TalkPanel {
   #apiNeeded() {
     const typed = $('ded-text-base').value.trim();
     let message = 'Для текста по API нужны адрес и токен.';
-    if (!this.#textTokenSet) {
-      message = 'Для текста по API нужен токен. Впишите его в «Подключение API».';
+    if (!this.#textTokenSet && !$('ded-text-token').value.trim()) {
+      message = 'Впишите токен и нажмите «Сохранить».';
     } else if (!$('ded-text-api').value) {
-      message = 'Список моделей пуст. Впишите адрес и нажмите «Сохранить и загрузить модели».';
+      message = 'Список моделей пуст. Впишите адрес и токен, затем «Сохранить».';
     } else if (!typed) {
-      message = 'Модель выбрана в «Модель по API». Впишите адрес в «Подключение API» и сохраните его.';
+      message = 'Впишите адрес и нажмите «Сохранить».';
     } else if (!this.#savedBase || typed !== this.#savedBase) {
-      message = 'Адрес ещё не сохранён. Нажмите «Сохранить и загрузить модели».';
+      message = 'Адрес ещё не сохранён. Нажмите «Сохранить».';
     }
     this.#textError(message);
-    $('talk-text-agent').open = true;
     $('talk-error').textContent = message;
     $('talk-error').hidden = false;
+    $('ded-text-source').value = 'api';
+    this.#applyTextSource('api');
     if (!typed) $('ded-text-base').focus();
+    else if (!this.#textTokenSet && !$('ded-text-token').value.trim()) $('ded-text-token').focus();
   }
 
-  #fillTextAgent(data) {
+  #fillTextAgent(data, clearToken) {
     this.#fillingText = true;
-    $('ded-text-base').value = typeof data.base_url === 'string' ? data.base_url : '';
+    const nextBase = typeof data.base_url === 'string' ? data.base_url : '';
+    const typedBase = $('ded-text-base').value.trim();
+    if (!typedBase || typedBase === this.#savedBase || typedBase === nextBase.trim()) {
+      $('ded-text-base').value = nextBase;
+    }
     $('ded-text-extra').value = data.extra || '';
     this.#textTokenSet = Boolean(data.token_set);
-    this.#savedBase = typeof data.base_url === 'string' ? data.base_url.trim() : '';
+    this.#savedBase = nextBase.trim();
     const models = data.models || [];
     const source = data.provider === 'api' ? 'api' : 'local';
     $('ded-text-source').value = source;
@@ -697,8 +703,8 @@ export class TalkPanel {
     this.#localModelKeep = $('ded-text-model').value;
     this.#apiModelKeep = $('ded-text-api').value;
     this.#applyTextSource(source);
-    $('ded-text-token').value = '';
-    $('ded-text-token').placeholder = data.token_set ? 'Токен сохранён. Новый заменит его.' : '';
+    if (clearToken || !data.token_set || !$('ded-text-token').value) $('ded-text-token').value = '';
+    $('ded-text-token').placeholder = data.token_set ? 'Токен сохранён. Пустое поле его не стирает.' : '';
     $('ded-text-clear').hidden = !data.token_set;
     this.#fillingText = false;
     this.#showTextHint();
@@ -762,14 +768,14 @@ export class TalkPanel {
     if (this.#textSource() === 'api') {
       const option = $('ded-text-api').selectedOptions[0];
       if (!option?.value) {
-        $('ded-text-api-hint').textContent = 'Список пуст. Адрес и токен вписываются в «Подключение API», затем «Сохранить и загрузить модели».';
+        $('ded-text-api-hint').textContent = 'Список пуст. Впишите адрес и токен, затем «Сохранить».';
         return;
       }
-      if (!this.#savedBase) {
-        $('ded-text-api-hint').textContent = 'Это выбор модели. Впишите адрес ниже и нажмите «Сохранить и загрузить модели», тогда звонок пойдёт на неё.';
+      if (!this.#savedBase || !this.#textTokenSet) {
+        $('ded-text-api-hint').textContent = 'Адрес и токен записываются кнопкой «Сохранить» и остаются на следующие звонки.';
         return;
       }
-      $('ded-text-api-hint').textContent = option.dataset.detail || 'Эта модель отвечает по указанному адресу.';
+      $('ded-text-api-hint').textContent = 'Адрес и токен сохранены. Звонок идёт на выбранную модель.';
       return;
     }
     const option = $('ded-text-model').selectedOptions[0];
@@ -791,7 +797,6 @@ export class TalkPanel {
         await this.#postText({ provider: 'api', model });
         return;
       }
-      $('talk-text-agent').open = true;
       if (!typed) $('ded-text-base').focus();
       return;
     }
@@ -872,7 +877,7 @@ export class TalkPanel {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      this.#fillTextAgent(data);
+      this.#fillTextAgent(data, true);
       $('talk-error').hidden = true;
     } catch (e) {
       this.#textError(e.message || 'Не удалось сохранить подключение');

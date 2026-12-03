@@ -175,7 +175,8 @@
                   <option value="local">На этом компьютере</option>
                   <option value="api">По API</option>
                 </select>
-                <p class="hint" id="ded-text-source-hint">Компьютер или API. Это не имя сервиса. По API звонок не начнётся без адреса и токена.</p>
+                <p class="hint" id="ded-text-source-hint">Компьютер или API. Адрес и токен вводятся здесь же и остаются после сохранения.</p>
+                <p class="error" id="ded-text-error" role="alert" hidden></p>
               </div>
               <div class="field wide" id="ded-text-local-field">
                 <label for="ded-text-model">Модель на компьютере</label>
@@ -185,11 +186,30 @@
                 <p class="hint" id="ded-text-model-hint">Каталог чатов по имени. Отвечает та, что уже загружена.</p>
               </div>
               <div class="field wide" id="ded-text-api-field" hidden>
-                <label for="ded-text-api">Модель по API</label>
-                <select id="ded-text-api" aria-describedby="ded-text-api-hint">
-                  <option value="">Нет моделей</option>
-                </select>
-                <p class="hint" id="ded-text-api-hint">Здесь выбирается модель по API. Уже загруженные id остаются в списке. Адрес вписывается ниже и сам не подставляется.</p>
+                <div class="field wide">
+                  <label for="ded-text-base">Адрес</label>
+                  <input id="ded-text-base" spellcheck="false" autocomplete="off">
+                </div>
+                <div class="field wide" id="ded-text-token-field">
+                  <label for="ded-text-token">Токен</label>
+                  <input id="ded-text-token" type="password" autocomplete="new-password" spellcheck="false">
+                </div>
+                <div class="field wide">
+                  <label for="ded-text-api">Модель</label>
+                  <select id="ded-text-api" aria-describedby="ded-text-api-hint">
+                    <option value="">Нет моделей</option>
+                  </select>
+                  <p class="hint" id="ded-text-api-hint">Адрес, токен и модель сохраняются вместе.</p>
+                </div>
+                <div class="field wide">
+                  <label for="ded-text-extra">Дополнение к правилам</label>
+                  <textarea id="ded-text-extra" maxlength="1000" rows="3"></textarea>
+                  <p class="hint">Эти слова видит только текстовая модель. В голос сами они не идут.</p>
+                </div>
+                <div class="actions">
+                  <button type="button" id="ded-text-save">Сохранить</button>
+                  <button type="button" id="ded-text-clear" hidden>Забыть токен</button>
+                </div>
               </div>
               <div class="field wide">
                 <label for="ded-voice">Голос</label>
@@ -219,30 +239,7 @@
               <p class="hint">Официальное имя GigaAM или свой .ckpt после дообучения. ssl, emo и vad текст не пишут.</p>
               <p class="error" id="ded-asr-error" role="alert" hidden></p>
             </details>
-            <details class="more" id="talk-text-agent">
-              <summary>Подключение API</summary>
-              <div class="fields">
-                <div class="field wide">
-                  <label for="ded-text-base">Адрес</label>
-                  <input id="ded-text-base" spellcheck="false" autocomplete="off">
-                </div>
-                <div class="field wide" id="ded-text-token-field">
-                  <label for="ded-text-token">Токен</label>
-                  <input id="ded-text-token" type="password" autocomplete="new-password" spellcheck="false">
-                </div>
-                <div class="field wide">
-                  <label for="ded-text-extra">Дополнение к правилам</label>
-                  <textarea id="ded-text-extra" maxlength="1000" rows="3"></textarea>
-                  <p class="hint">Эти слова видит только текстовая модель. В голос сами они не идут.</p>
-                </div>
-              </div>
-              <div class="actions">
-                <button type="button" id="ded-text-save">Сохранить и загрузить модели</button>
-                <button type="button" id="ded-text-clear" hidden>Забыть токен</button>
-              </div>
-              <p class="hint">Адрес пустой, пока его не впишете. Он ничем не подменяется. Выбор среди моделей — список «Модель по API» выше. Сохранение обновляет этот список с адреса. Уже выбранный id остаётся, если сервис прислал его снова. Если id не выбран, берётся deepseek-v4-flash, иначе другой id, в котором есть deepseek.</p>
-              <p class="error" id="ded-text-error" role="alert" hidden></p>
-            </details>
+
           </div>
           <div id="talk-haru" hidden>
             <div class="picker-slot" data-task="dialogue"></div>
