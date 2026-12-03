@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from dialogue import Dialogue
@@ -326,7 +327,14 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
     return [_row(profile_name, run["id"], "-", "error", error=f"Вид {kind} не подключен")]
 
 
-def execute(profile_name: str, turns_dir: Path, card_path: Path, out_dir: Path, allow_missing: bool) -> int:
+def execute(
+    profile_name: str,
+    turns_dir: Path,
+    card_path: Path,
+    out_dir: Path,
+    allow_missing: bool,
+    on_cell: Callable[[Row], None] | None = None,
+) -> int:
     """Пишет results.jsonl и summary.md. Код выхода 1, если ячейка сломалась."""
     catalog = load_catalog()
     selected = runs_for(catalog, profile_name)
@@ -337,9 +345,13 @@ def execute(profile_name: str, turns_dir: Path, card_path: Path, out_dir: Path, 
     rows: list[Row] = []
     journal = out_dir / "results.jsonl"
     for run in selected:
-        rows.extend(run_cell(profile_name, profile, run, card, turns, out_dir))
+        produced = run_cell(profile_name, profile, run, card, turns, out_dir)
+        rows.extend(produced)
         write_jsonl(journal, rows)
         write_summary(out_dir / "summary.md", rows)
+        if on_cell is not None:
+            for row in produced:
+                on_cell(row)
     return exit_code(rows, allow_missing)
 
 
