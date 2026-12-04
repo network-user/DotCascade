@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import unittest
@@ -16,7 +17,7 @@ from silero_voice import (
     _prosody_ssml,
     find_model,
 )
-from speech_client import default_voice_id, voice_catalog
+from speech_client import default_voice_id, speech_sse, voice_catalog
 
 APP = Path(__file__).resolve().parent
 
@@ -64,6 +65,23 @@ class SileroProsodyTests(unittest.TestCase):
             ids[:5],
             ["silero:eugene", "silero:aidar", "silero:kseniya", "silero:baya", "silero:xenia"],
         )
+
+    def test_speech_sse_round_trip(self) -> None:
+        pcm = (b"\x01\x00" * 100) + (b"\x02\x00" * 10)
+        frames = speech_sse(pcm, chunk_bytes=100)
+        self.assertGreaterEqual(len(frames), 2)
+        self.assertTrue(frames[-1].startswith(b'data: {"type":"speech.audio.done"'))
+        self.assertIn(b'"samples":110', frames[-1])
+        self.assertIn(b'"stop":"complete"', frames[-1])
+        joined = b"".join(frames)
+        chunks = []
+        for block in joined.split(b"\n\n"):
+            if not block.startswith(b"data: "):
+                continue
+            event = json.loads(block[len(b"data: "):])
+            if event["type"] == "speech.audio.delta":
+                chunks.append(base64.b64decode(event["audio"]))
+        self.assertEqual(b"".join(chunks), pcm)
 
     def test_local_package_matches_pin(self) -> None:
         found = find_model()

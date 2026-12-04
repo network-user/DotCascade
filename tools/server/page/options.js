@@ -177,6 +177,7 @@ export class OptionForm {
     };
     select.addEventListener('change', (event) => {
       describe();
+      this.#showFieldsForVoice(select.value);
       if (event.isTrusted) this.#voiceChosen = true;
     });
     if (option.choices.includes(option.default)) select.value = option.default;
@@ -215,6 +216,52 @@ export class OptionForm {
   }
 
   /**
+   * Adds the call catalog's Silero speakers to this voice field. speech.cpp's model does not have them, and the speak
+   * tab is the one that can send those ids to the page server.
+   */
+  async addSileroVoices() {
+    const field = this.#fields.get('voice');
+    if (!field || field.input.tagName !== 'SELECT') return;
+    try {
+      const res = await fetch('/api/voices');
+      if (!res.ok) return;
+      const data = await res.json();
+      const silero = (data.voices || []).filter((voice) => typeof voice.id === 'string' && voice.id.startsWith('silero:'));
+      if (!silero.length) return;
+      const select = field.input;
+      const label = silero[0].group || 'Silero v5';
+      let parent = [...select.querySelectorAll('optgroup')].find((group) => group.label === label);
+      if (!parent) {
+        parent = document.createElement('optgroup');
+        parent.label = label;
+        select.insertBefore(parent, select.firstChild);
+      }
+      const have = new Set([...select.options].map((option) => option.value));
+      for (const voice of silero) {
+        if (have.has(voice.id)) continue;
+        const option = new Option(voice.label || voice.id, voice.id);
+        option.dataset.hint = voice.hint || '';
+        parent.append(option);
+      }
+      const placeholder = [...select.options].find((option) => option.value === '');
+      if (placeholder && select.options.length > 1) placeholder.remove();
+      if (select.options.length) select.disabled = false;
+      this.#showFieldsForVoice(select.value);
+    } catch {
+      // The model's own voices stay when the call catalog is not on this server.
+    }
+  }
+
+  /** Silero ignores the synthesis model's speed, seed, language and instructions, so those fields go away. */
+  #showFieldsForVoice(voice) {
+    const silero = typeof voice === 'string' && voice.startsWith('silero:');
+    for (const name of ['language', 'speed', 'seed', 'instructions']) {
+      const field = this.#fields.get(name);
+      if (field) field.element.hidden = silero;
+    }
+  }
+
+  /**
    * Chooses a voice of `language` for the text, unless the user chose one or the voice chosen is of that language
    * already.
    */
@@ -248,7 +295,9 @@ export class OptionForm {
       const field = this.#fields.get(name);
       if (!field) continue;
       if (field.option.type === 'bool') field.input.checked = value;
-      else if (!field.option.choices || field.option.choices.includes(value)) field.input.value = value;
+      else if (!field.option.choices || field.option.choices.includes(value) || [...field.input.options].some((option) => option.value === value)) {
+        field.input.value = value;
+      }
       field.input.dispatchEvent(new Event('change'));
     }
   }

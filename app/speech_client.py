@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -187,6 +188,22 @@ def synthesize(text: str, voice_id: str | None = None, instructions: str | None 
             continue
         break
     raise SpeechError(f"Синтез речи не удался: {detail or 'сервер не ответил текстом ошибки'}")
+
+
+def speech_sse(pcm: bytes, chunk_bytes: int = 9600) -> list[bytes]:
+    """События speech.audio для уже готового PCM16, в том виде, как их читает вкладка «Сказать»."""
+    if chunk_bytes <= 0 or chunk_bytes % 2:
+        raise ValueError("Кусок PCM должен быть положительным и чётным")
+    frames = []
+    step = chunk_bytes
+    for offset in range(0, len(pcm), step):
+        audio = base64.b64encode(pcm[offset:offset + step]).decode("ascii")
+        frames.append(f'data: {{"type":"speech.audio.delta","audio":"{audio}"}}\n\n'.encode("ascii"))
+    samples = len(pcm) // 2
+    frames.append(
+        f'data: {{"type":"speech.audio.done","samples":{samples},"stop":"complete"}}\n\n'.encode("ascii")
+    )
+    return frames
 
 
 def open_pcm(text: str, voice_id: str | None = None, instructions: str | None = None):
