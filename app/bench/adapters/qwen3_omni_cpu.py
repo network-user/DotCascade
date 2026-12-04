@@ -50,6 +50,9 @@ def _arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--results-jsonl", type=Path, help="Durable per-turn JSONL journal")
     parser.add_argument("--max-new-tokens", type=int, default=128, help="Maximum generated thinker tokens")
     parser.add_argument("--seed", type=int, default=0, help="Base Python and Torch random seed")
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--gpu-gib", type=int, default=16, help="GPU budget when --device cuda")
+    parser.add_argument("--cpu-gib", type=int, default=80, help="RAM budget for the layers that do not fit on the GPU")
     args = parser.parse_args(argv)
 
     direct = (args.input, args.output, args.text_output)
@@ -61,6 +64,8 @@ def _arguments(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--max-new-tokens must be positive")
     if args.seed < 0:
         parser.error("--seed must be non-negative")
+    if args.device == "cuda" and (args.gpu_gib < 1 or args.cpu_gib < 1):
+        parser.error("--gpu-gib and --cpu-gib must be positive when --device cuda")
     return args
 
 
@@ -195,7 +200,7 @@ def _persona_prompt(path: Path) -> str:
     )
 
 
-def _load_runtime(model_dir: Path):
+def _load_runtime(model_dir: Path, device: str = "cpu", gpu_gib: int = 16, cpu_gib: int = 80):
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     try:
@@ -210,13 +215,20 @@ def _load_runtime(model_dir: Path):
     started = time.perf_counter()
     try:
         with contextlib.redirect_stdout(sys.stderr):
-            model = Qwen3OmniMoeForConditionalGeneration.from_pretrained(
-                str(model_dir),
-                dtype="auto",
-                device_map="cpu",
-                attn_implementation="sdpa",
-                local_files_only=True,
-            )
+            if device == "cuda" and not torch.cuda.is_available():
+                raise RuntimeError("CUDA was requested, but this torch build does not see a GPU")
+            # 30B-A3B bf16 does not fit in 24 GiB. The card keeps gpu_gib, the rest stays in RAM.
+            load = {
+                "dtype": "auto",
+                "attn_implementation": "sdpa",
+                "local_files_only": True,
+            }
+            if device == "cuda":
+                load["device_map"] = "auto"
+                load["max_memory"] = {0: f"{gpu_gib}GiB", "cpu": f"{cpu_gib}GiB"}
+            else:
+                load["device_map"] = "cpu"
+            model = Qwen3OmniMoeForConditionalGeneration.from_pretrained(str(model_dir), **load)
             processor = Qwen3OmniMoeProcessor.from_pretrained(
                 str(model_dir),
                 local_files_only=True,
@@ -523,7 +535,9 @@ def main(argv: list[str] | None = None) -> int:
             prompt = _persona_prompt(persona_path)
             if not model_dir.is_dir():
                 raise ValueError(f"--model-dir is not a local directory: {model_dir}")
-            sf, torch, process_mm_info, model, processor, load_seconds = _load_runtime(model_dir)
+            sf, torch, process_mm_info, model, processor, load_seconds = _load_runtime(
+                model_dir, args.device, args.gpu_gib, args.cpu_gib,
+            )
         except Exception as exc:
             load_seconds = exc.seconds if isinstance(exc, ModelLoadError) else None
             print(f"qwen3-omni-cpu: startup {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)

@@ -74,8 +74,8 @@ def ensure_run(run: dict) -> None:
         repo, digest = _HARU_FILES[run_id]
         register(run_id, [MODELS / repo / digest])
         return
-    if run_id == "qwen3-omni-cpu":
-        _ensure_qwen3_cell()
+    if run_id in {"qwen3-omni-cpu", "qwen3-omni-gpu"}:
+        _ensure_qwen3_cell(run_id)
         return
     action = _CELL_PREPARE.get(run_id)
     if action is None:
@@ -220,26 +220,34 @@ def ensure_freeze() -> Path:
     return code
 
 
+def _active_torch_index() -> str:
+    """GPU-скрипт подставляет колесо CUDA. Без переменной остаётся CPU-колесо."""
+    return os.environ.get("BENCH_TORCH_INDEX", "").strip() or TORCH_CPU_INDEX
+
+
 def _cpu_venv(name: str, marker: dict[str, str], packages: list[str], local_package: Path | None) -> Path:
     python = _venv_python(VENVS / name)
     path = _venv_marker(python)
+    marker = dict(marker)
+    index = _active_torch_index()
+    marker["torch_index"] = index
     if _marker_matches(path, marker):
         _snapshot_python_packages(name, python)
         return python
     _pip(python, ["install", "pip==25.2"], timeout=600)
     _pip(
         python,
-        ["install", "torch==2.8.0", "torchaudio==2.8.0", "--index-url", TORCH_CPU_INDEX],
+        ["install", "torch==2.8.0", "torchaudio==2.8.0", "--index-url", index],
         timeout=3600,
     )
     if packages:
         _pip(python, ["install", *packages], timeout=3600)
     if local_package is not None:
-        # The upstream package can replace the CPU wheel with another torch build.
+        # Чужой пакет может заменить уже поставленное колесо torch.
         _pip(python, ["install", str(local_package)], timeout=3600)
         _pip(
             python,
-            ["install", "torch==2.8.0", "torchaudio==2.8.0", "--index-url", TORCH_CPU_INDEX],
+            ["install", "torch==2.8.0", "torchaudio==2.8.0", "--index-url", index],
             timeout=3600,
         )
     _write_marker(path, marker)
@@ -252,6 +260,14 @@ _HARU_FILES = {
     "haru-q8": (
         "sakasegawa--Haru-4B-GGUF",
         "c372a527e63ca4251429a48863535b8bca03ebd6f414bbf31f28a9d175349934",
+    ),
+    "haru-q6": (
+        "sakasegawa--Haru-4B-GGUF",
+        "8db05e86acca046bc183d4e30fbda22ac775ba4767ae5a10bcd0d48f8d7db793",
+    ),
+    "haru-q5": (
+        "sakasegawa--Haru-4B-GGUF",
+        "9b0f703a03c764d14a8e66ff8af1fa20a444d3cf2510c145288a5accf7d935ce",
     ),
     "haru-q4": (
         "sakasegawa--Haru-4B-GGUF",
@@ -285,33 +301,34 @@ def _run_skippable(stage: str, action, skip_env: str) -> None:
     _status(stage, "ok")
 
 
-def _ensure_qwen3_cell() -> None:
-    """Качает Qwen3-Omni после Haru. Ранний отказ по RAM уже записан подготовкой."""
-    from bench.cpu_prepare import _ensure_qwen3_omni, _qwen3_omni_preflight, _qwen3_omni_spec
+def _ensure_qwen3_cell(run_id: str) -> None:
+    """Качает Qwen3-Omni после Haru. Ранний отказ по RAM или VRAM уже записан подготовкой."""
+    from bench.cpu_prepare import _ensure_qwen3_omni, _omni_venv_marker, _qwen3_omni_preflight, _qwen3_omni_spec
 
     root = MODELS / "Qwen3-Omni-30B-A3B-Instruct"
-    register("qwen3-omni-cpu", [root, VENVS / "qwen3-omni-cpu"])
+    spec = _qwen3_omni_spec(run_id)
+    venv_name, _expected = _omni_venv_marker(spec)
+    register(run_id, [root, VENVS / venv_name])
     if os.environ.get("BENCH_QWEN3_OMNI_SKIP_REASON", "").strip():
         return
-    spec = _qwen3_omni_spec()
     reason = _qwen3_omni_preflight(spec, check_disk=True)
     if reason:
         os.environ["BENCH_QWEN3_OMNI_SKIP_REASON"] = reason
-        print(f"cpu-prepare: qwen3-omni-cpu skipped: {reason}", file=sys.stderr)
-        _status("qwen3-omni-cpu", "skipped", reason)
+        print(f"cpu-prepare: {run_id} skipped: {reason}", file=sys.stderr)
+        _status(run_id, "skipped", reason)
         return
     os.environ.pop("BENCH_QWEN3_OMNI_SKIP_REASON", None)
-    print("cpu-prepare: qwen3-omni-cpu", file=sys.stderr)
-    _status("qwen3-omni-cpu", "running", "скачивание")
+    print(f"cpu-prepare: {run_id}", file=sys.stderr)
+    _status(run_id, "running", "скачивание")
     try:
         _ensure_qwen3_omni(spec)
     except Exception as exc:
-        _status("qwen3-omni-cpu", "error", _clip(str(exc)))
+        _status(run_id, "error", _clip(str(exc)))
         raise
     python = os.environ.get("BENCH_PYTHON_QWEN3_OMNI", "").strip()
     extra = [Path(python).parent.parent] if python else []
-    register("qwen3-omni-cpu", [root, VENVS / "qwen3-omni-cpu", *extra])
-    _status("qwen3-omni-cpu", "ok")
+    register(run_id, [root, VENVS / venv_name, *extra])
+    _status(run_id, "ok")
 
 
 def _status(stage: str, state: str, detail: str = "") -> None:

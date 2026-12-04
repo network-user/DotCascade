@@ -103,10 +103,11 @@ class ReclaimTests(unittest.TestCase):
             self.assertEqual(store.paths["leak"], [])
 
     def test_haru_entries_name_one_quant_directory_each(self) -> None:
-        self.assertEqual(set(_HARU_FILES), {"haru-q8", "haru-q4"})
-        self.assertEqual(_HARU_FILES["haru-q8"][0], _HARU_FILES["haru-q4"][0])
+        self.assertEqual(set(_HARU_FILES), {"haru-q8", "haru-q6", "haru-q5", "haru-q4"})
+        repos = {item[0] for item in _HARU_FILES.values()}
+        self.assertEqual(repos, {"sakasegawa--Haru-4B-GGUF"})
         digests = [item[1] for item in _HARU_FILES.values()]
-        self.assertEqual(len(set(digests)), 2)
+        self.assertEqual(len(set(digests)), 4)
         for digest in digests:
             self.assertEqual(len(digest), 64)
             self.assertTrue(all(char in "0123456789abcdef" for char in digest))

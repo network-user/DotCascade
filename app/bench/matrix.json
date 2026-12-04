@@ -18,6 +18,15 @@
       "speech_device": "gpu",
       "timeout_s": 900
     },
+    "gpu-4090": {
+      "title": "Timeweb, Intel Core i9-14900KS, 128 ГБ, RTX 4090 24 ГБ",
+      "page": "http://127.0.0.1:8765",
+      "speech_device": "gpu",
+      "torch_device": "cuda",
+      "vram_gib": 24,
+      "ram_gib": 128,
+      "timeout_s": 900
+    },
     "gpu-serverless": {
       "title": "LowCostGPU serverless vLLM, на стороне только текст",
       "timeout_s": 120
@@ -28,7 +37,7 @@
       "id": "cascade-gigaam-rnnt-qwen4b-silero",
       "kind": "cascade",
       "title": "GigaAM v4 RNN-T, Qwen3-4B, Silero eugene",
-      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "profiles": ["local", "cpu-i5", "gpu-instance", "gpu-4090"],
       "asr": "gigaam:v4_rnnt",
       "text_model": "qwen3-4b",
       "voice": "silero:eugene"
@@ -37,7 +46,7 @@
       "id": "cascade-gigaam-ctc-qwen4b-silero",
       "kind": "cascade",
       "title": "GigaAM v4 CTC, Qwen3-4B, Silero eugene",
-      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "profiles": ["local", "cpu-i5", "gpu-instance", "gpu-4090"],
       "asr": "gigaam:v4_ctc",
       "text_model": "qwen3-4b",
       "voice": "silero:eugene"
@@ -46,7 +55,7 @@
       "id": "cascade-gigaam-multi-qwen4b-silero",
       "kind": "cascade",
       "title": "GigaAM multilingual v2, Qwen3-4B, Silero eugene",
-      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "profiles": ["local", "cpu-i5", "gpu-instance", "gpu-4090"],
       "asr": "gigaam:multilingual_v2_rnnt",
       "text_model": "qwen3-4b",
       "voice": "silero:eugene"
@@ -55,7 +64,7 @@
       "id": "cascade-qwen-asr-qwen4b-silero",
       "kind": "cascade",
       "title": "Qwen3-ASR 0.6B, Qwen3-4B, Silero eugene",
-      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "profiles": ["local", "cpu-i5", "gpu-instance", "gpu-4090"],
       "asr": "speech:qwen3-asr",
       "text_model": "qwen3-4b",
       "voice": "silero:eugene"
@@ -64,7 +73,7 @@
       "id": "cascade-gigaam-rnnt-qwen4b-qwen-voice",
       "kind": "cascade",
       "title": "GigaAM v4 RNN-T, Qwen3-4B, Qwen uncle_fu",
-      "profiles": ["local", "gpu-instance"],
+      "profiles": ["local", "gpu-instance", "gpu-4090"],
       "asr": "gigaam:v4_rnnt",
       "text_model": "qwen3-4b",
       "voice": "qwen:uncle_fu"
@@ -73,7 +82,7 @@
       "id": "haru-q4",
       "kind": "haru",
       "title": "Haru 4B Q4_K",
-      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "profiles": ["local", "cpu-i5", "gpu-instance", "gpu-4090"],
       "model": "haru-4b:q4_k",
       "max_seconds": 120
     },
@@ -81,7 +90,7 @@
       "id": "haru-q5",
       "kind": "haru",
       "title": "Haru 4B Q5_K",
-      "profiles": ["local", "gpu-instance"],
+      "profiles": ["local", "gpu-instance", "gpu-4090"],
       "model": "haru-4b:q5_k",
       "max_seconds": 120
     },
@@ -89,7 +98,7 @@
       "id": "haru-q6",
       "kind": "haru",
       "title": "Haru 4B Q6_K",
-      "profiles": ["local", "gpu-instance"],
+      "profiles": ["local", "gpu-instance", "gpu-4090"],
       "model": "haru-4b:q6_k",
       "max_seconds": 120
     },
@@ -97,7 +106,7 @@
       "id": "haru-q8",
       "kind": "haru",
       "title": "Haru 4B Q8_0",
-      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "profiles": ["local", "cpu-i5", "gpu-instance", "gpu-4090"],
       "model": "haru-4b:q8_0",
       "max_seconds": 120
     },
@@ -115,31 +124,47 @@
       "timeout_per_turn_s": 3600
     },
     {
+      "id": "qwen3-omni-gpu",
+      "kind": "qwen3-omni-gpu",
+      "title": "Qwen3-Omni 30B-A3B, русский S2S, 16 ГиБ на RTX 4090 и остальные слои в RAM",
+      "profiles": ["gpu-4090"],
+      "model_repo": "Qwen/Qwen3-Omni-30B-A3B-Instruct",
+      "revision": "26291f793822fb6be9555850f06dfe95f2d7e695",
+      "min_ram_gib": 128,
+      "min_available_ram_gib": 64,
+      "min_vram_gib": 20,
+      "gpu_gib": 16,
+      "cpu_gib": 80,
+      "min_disk_gib": 100,
+      "timeout_startup_s": 7200,
+      "timeout_per_turn_s": 3600
+    },
+    {
       "id": "personaplex",
       "kind": "personaplex",
       "title": "NVIDIA PersonaPlex, офлайн WAV",
-      "profiles": ["cpu-i5", "gpu-instance"],
+      "profiles": ["cpu-i5", "gpu-instance", "gpu-4090"],
       "timeout_s": 7200
     },
     {
       "id": "moshi-file",
       "kind": "moshi",
       "title": "Kyutai Moshi, файл через moshi.run_inference",
-      "profiles": ["cpu-i5", "gpu-instance"],
+      "profiles": ["cpu-i5", "gpu-instance", "gpu-4090"],
       "timeout_s": 7200
     },
     {
       "id": "qwen25-omni-3b",
       "kind": "qwen-omni",
       "title": "Qwen2.5-Omni 3B, короткий WAV",
-      "profiles": ["cpu-i5", "gpu-instance"],
+      "profiles": ["cpu-i5", "gpu-instance", "gpu-4090"],
       "timeout_s": 3600
     },
     {
       "id": "freeze-omni",
       "kind": "freeze",
       "title": "Freeze-Omni, bin/inference.py",
-      "profiles": ["cpu-i5", "gpu-instance"],
+      "profiles": ["cpu-i5", "gpu-instance", "gpu-4090"],
       "timeout_s": 7200
     },
     {

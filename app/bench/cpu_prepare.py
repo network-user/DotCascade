@@ -33,7 +33,17 @@ QWEN_GGUF_URL = (
 QWEN_GGUF_BYTES = 2497280256
 QWEN_GGUF_SHA256 = "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
 SPEECH_PULL = ("haru-4b:q8_0", "haru-4b:q4_k", "qwen3-asr-0.6b", "silero-vad")
+SPEECH_PULL_GPU = (
+    "haru-4b:q8_0",
+    "haru-4b:q6_k",
+    "haru-4b:q5_k",
+    "haru-4b:q4_k",
+    "qwen3-tts-1.7b:q6_k",
+    "qwen3-asr-0.6b",
+    "silero-vad",
+)
 TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
+TORCH_CU128_INDEX = "https://download.pytorch.org/whl/cu128"
 _OMNI_VENV_MARKER = {
     "pip": "25.2",
     "torch": "2.8.0",
@@ -104,8 +114,9 @@ def prepare(board, log_dir: Path | None = None) -> Stack:
     Тяжёлые speech-to-speech качаются перед своей ячейкой. Ошибка одной общей модели не обрывает остальные.
     """
     global LOG_DIR
+    accel = _accel()
     if os.name != "posix":
-        raise PrepareError("Сборка CPU-прогона рассчитана на Linux. На Windows стек поднимает scripts/run.ps1.")
+        raise PrepareError("Сборка прогона рассчитана на Linux. На Windows стек поднимает scripts/run.ps1.")
     if log_dir is not None:
         LOG_DIR = Path(log_dir)
     for key in (
@@ -148,19 +159,24 @@ def prepare(board, log_dir: Path | None = None) -> Stack:
     if page_python is not None:
         _start_page(board, stack, page_python, ports, notes)
     # Серверы уже заняли свою память. Диск смотрится перед ячейкой: к тому моменту Haru уже можно снять.
-    qwen_spec = _qwen3_omni_spec()
+    qwen_id = _article_omni_id()
+    qwen_spec = _qwen3_omni_spec(qwen_id)
     qwen_skip = _qwen3_omni_preflight(qwen_spec, check_disk=False)
     if qwen_skip:
         os.environ["BENCH_QWEN3_OMNI_SKIP_REASON"] = qwen_skip
-        board.update("qwen3-omni-cpu", "skipped", qwen_skip)
-        print(f"cpu-prepare: qwen3-omni-cpu skipped: {qwen_skip}", file=sys.stderr)
+        board.update(qwen_id, "skipped", qwen_skip)
+        print(f"cpu-prepare: {qwen_id} skipped: {qwen_skip}", file=sys.stderr)
     else:
         os.environ.pop("BENCH_QWEN3_OMNI_SKIP_REASON", None)
         board.update(
-            "qwen3-omni-cpu",
+            qwen_id,
             "pending",
             "скачивание перед ячейкой, если после отработавших моделей хватит диска",
         )
+    if accel == "vulkan":
+        os.environ["BENCH_TORCH_INDEX"] = TORCH_CU128_INDEX
+    else:
+        os.environ.pop("BENCH_TORCH_INDEX", None)
     if notes:
         board.update("prepare", "partial", "; ".join(notes)[:500])
     else:
@@ -218,6 +234,32 @@ def _available_ports(names: tuple[str, ...]) -> dict[str, int]:
     return ports
 
 
+def _accel() -> str:
+    """cpu оставляет прежнюю сборку. vulkan включает карту и у speech, и у llama.cpp."""
+    value = os.environ.get("BENCH_ACCEL", "cpu").strip() or "cpu"
+    if value not in {"cpu", "vulkan"}:
+        raise PrepareError(f"BENCH_ACCEL={value} не поддержан. Нужен cpu или vulkan.")
+    return value
+
+
+def _article_omni_id() -> str:
+    return "qwen3-omni-gpu" if _accel() == "vulkan" else "qwen3-omni-cpu"
+
+
+def ggml_flags(accel: str) -> list[str]:
+    """Флаги ggml. CUDA у speech.cpp не проверяется, на Linux карта идёт через Vulkan."""
+    if accel not in {"cpu", "vulkan"}:
+        raise PrepareError(f"Неизвестный ускоритель {accel}")
+    vulkan = "ON" if accel == "vulkan" else "OFF"
+    return [
+        f"-DGGML_VULKAN={vulkan}",
+        "-DGGML_CUDA=OFF",
+        "-DGGML_METAL=OFF",
+        "-DGGML_OPENMP=OFF",
+        "-DGGML_NATIVE=ON",
+    ]
+
+
 def _ensure_ggml() -> None:
     marker = REPO_ROOT / "ggml" / "CMakeLists.txt"
     if marker.is_file():
@@ -228,16 +270,15 @@ def _ensure_ggml() -> None:
 
 
 def _ensure_speech() -> Path:
-    found = _find_built(REPO_ROOT / "build", "speech")
+    build = REPO_ROOT / ("build-vulkan" if _accel() == "vulkan" else "build")
+    found = _find_built(build, "speech")
     if found is not None:
         return found
     _ensure_ggml()
     jobs = str(os.cpu_count() or 2)
-    build = REPO_ROOT / "build"
     _check([
         "cmake", "-S", str(REPO_ROOT), "-B", str(build),
-        "-DGGML_VULKAN=OFF", "-DGGML_CUDA=OFF", "-DGGML_METAL=OFF",
-        "-DGGML_OPENMP=OFF", "-DGGML_NATIVE=ON",
+        *ggml_flags(_accel()),
     ], timeout=600)
     _check(["cmake", "--build", str(build), "--target", "speech-cli", "--parallel", jobs], timeout=7200)
     found = _find_built(build, "speech")
@@ -249,7 +290,8 @@ def _ensure_speech() -> Path:
 def _speech_pull(speech: Path) -> None:
     env = os.environ.copy()
     env["SPEECH_MODEL_DIR"] = str(MODELS)
-    _check([str(speech), "pull", *SPEECH_PULL], timeout=7200, env=env)
+    names = SPEECH_PULL_GPU if _accel() == "vulkan" else SPEECH_PULL
+    _check([str(speech), "pull", *names], timeout=7200, env=env)
 
 
 def _ensure_qwen_gguf() -> Path:
@@ -376,12 +418,41 @@ def _preload_gigaam(python: Path) -> None:
     _check([str(python), "-c", code], timeout=1800, cwd=REPO_ROOT / "app")
 
 
-def _qwen3_omni_spec() -> dict:
+def _qwen3_omni_spec(run_id: str | None = None) -> dict:
+    wanted = run_id or _article_omni_id()
     runs = load_catalog()["runs"]
     for run in runs:
-        if run.get("id") == "qwen3-omni-cpu":
+        if run.get("id") == wanted:
             return run
-    raise PrepareError("В матрице нет описания qwen3-omni-cpu")
+    raise PrepareError(f"В матрице нет описания {wanted}")
+
+
+def _vram_bytes() -> int | None:
+    """Память самой большой карты по nvidia-smi, в байтах. Нет команды - нет карты."""
+    try:
+        completed = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    best = 0
+    for line in completed.stdout.splitlines():
+        token = line.strip().split()
+        if not token:
+            continue
+        try:
+            best = max(best, int(token[0]))
+        except ValueError:
+            continue
+    if best <= 0:
+        return None
+    return best * 1024 * 1024
 
 
 def _qwen3_omni_preflight(spec: dict, *, check_disk: bool = True) -> str:
@@ -393,6 +464,17 @@ def _qwen3_omni_preflight(spec: dict, *, check_disk: bool = True) -> str:
     available_gib = memory["available_bytes"] / gib
     minimum_total = float(spec["min_ram_gib"])
     minimum_available = float(spec["min_available_ram_gib"])
+    minimum_vram = spec.get("min_vram_gib")
+    if minimum_vram is not None:
+        vram = _vram_bytes()
+        if vram is None:
+            return "Нельзя прочитать память GPU через nvidia-smi; веса не скачивались"
+        vram_gib = vram / gib
+        if vram_gib < float(minimum_vram):
+            return (
+                f"VRAM {vram_gib:.1f} GiB, нужно не менее {float(minimum_vram):.0f} GiB; "
+                "веса не скачивались"
+            )
     if total_gib < minimum_total:
         return (
             f"RAM {total_gib:.1f} GiB total, нужно не менее {minimum_total:.0f} GiB; "
@@ -477,15 +559,28 @@ def _qwen3_omni_ready(spec: dict) -> bool:
     )
 
 
+def _omni_venv_marker(spec: dict) -> tuple[str, dict[str, str]]:
+    """CPU и GPU держат разные колёса torch, поэтому маркер и каталог venv разные."""
+    gpu = spec.get("id") == "qwen3-omni-gpu"
+    name = "qwen3-omni-gpu" if gpu else "qwen3-omni-cpu"
+    expected = dict(_OMNI_VENV_MARKER)
+    expected["torch_index"] = TORCH_CU128_INDEX if gpu else TORCH_CPU_INDEX
+    if gpu:
+        expected["device"] = "cuda"
+    return name, expected
+
+
 def _ensure_qwen3_omni(spec: dict) -> Path:
     root = MODELS / "Qwen3-Omni-30B-A3B-Instruct"
-    python = _venv_python(VENVS / "qwen3-omni-cpu")
+    name, expected = _omni_venv_marker(spec)
+    python = _venv_python(VENVS / name)
     marker = _venv_marker(python)
-    if _marker_matches(marker, _OMNI_VENV_MARKER):
-        _snapshot_python_packages("qwen3-omni-cpu", python)
+    index = str(expected["torch_index"])
+    if _marker_matches(marker, expected):
+        _snapshot_python_packages(name, python)
     else:
         _pip(python, ["install", "pip==25.2"], timeout=600)
-        _pip(python, ["install", "torch==2.8.0", "--index-url", TORCH_CPU_INDEX], timeout=3600)
+        _pip(python, ["install", "torch==2.8.0", "--index-url", index], timeout=3600)
         _pip(python, [
             "install",
             "transformers==5.2.0",
@@ -494,8 +589,8 @@ def _ensure_qwen3_omni(spec: dict) -> Path:
             "soundfile==0.13.1",
             "huggingface_hub==0.34.4",
         ], timeout=3600)
-        _write_marker(marker, _OMNI_VENV_MARKER)
-        _snapshot_python_packages("qwen3-omni-cpu", python)
+        _write_marker(marker, expected)
+        _snapshot_python_packages(name, python)
     if _qwen3_omni_ready(spec):
         os.environ["BENCH_QWEN3_OMNI_MODEL_DIR"] = str(root)
         os.environ["BENCH_PYTHON_QWEN3_OMNI"] = str(python)
@@ -525,15 +620,15 @@ def _ensure_qwen3_omni(spec: dict) -> Path:
 def _ensure_llama() -> Path:
     root = THIRD_PARTY / "llama.cpp"
     root = _clone_commit(LLAMA_URL, root, LLAMA_COMMIT)
-    found = _find_built(root / "build", "llama-server")
+    build = root / ("build-vulkan" if _accel() == "vulkan" else "build")
+    found = _find_built(build, "llama-server")
     if found is not None:
         return found
     jobs = str(os.cpu_count() or 2)
-    build = root / "build"
     _check([
         "cmake", "-S", str(root), "-B", str(build),
-        "-DGGML_VULKAN=OFF", "-DGGML_CUDA=OFF", "-DGGML_METAL=OFF",
-        "-DGGML_OPENMP=OFF", "-DGGML_NATIVE=ON", "-DLLAMA_CURL=OFF",
+        *ggml_flags(_accel()),
+        "-DLLAMA_CURL=OFF",
     ], timeout=600)
     _check(["cmake", "--build", str(build), "--target", "llama-server", "--parallel", jobs], timeout=7200)
     found = _find_built(build, "llama-server")
@@ -549,34 +644,40 @@ def _start_llama(board, stack: Stack, llama: Path, port: int, notes: list[str]) 
         board.update("llama-serve", "error", notes[-1])
         return
     threads = str(min(8, os.cpu_count() or 2))
+    on_gpu = _accel() == "vulkan"
     proc = stack.spawn(
         "llama",
         [
             str(llama), "-m", str(gguf),
             "--host", "127.0.0.1", "--port", str(port),
-            "-ngl", "0", "-c", "2048", "-t", threads, "--reasoning", "off",
+            "-ngl", "99" if on_gpu else "0",
+            "-c", "2048", "-t", threads, "--reasoning", "off",
         ],
         "llama.log",
         REPO_ROOT,
         os.environ.copy(),
     )
-    _wait_http(board, "llama-serve", f"http://127.0.0.1:{port}/health", proc, 300, notes)
+    _wait_http(board, "llama-serve", f"http://127.0.0.1:{port}/health", proc, 600 if on_gpu else 300, notes)
 
 
 def _start_speech(board, stack: Stack, speech: Path, port: int, notes: list[str]) -> None:
     env = os.environ.copy()
     env["SPEECH_MODEL_DIR"] = str(MODELS)
+    on_gpu = _accel() == "vulkan"
+    # На GPU сервер держит и синтез: каскад с голосом Qwen иначе нечем озвучить.
+    models = ["qwen3-tts-1.7b:q6_k", "qwen3-asr-0.6b", "silero-vad"] if on_gpu else ["qwen3-asr-0.6b"]
     proc = stack.spawn(
         "speech",
         [
-            str(speech), "serve", "qwen3-asr-0.6b",
-            "--device", "cpu", "--host", "127.0.0.1", "--port", str(port),
+            str(speech), "serve", *models,
+            "--device", "gpu" if on_gpu else "cpu",
+            "--host", "127.0.0.1", "--port", str(port),
         ],
         "speech.log",
         REPO_ROOT,
         env,
     )
-    _wait_http(board, "speech-serve", f"http://127.0.0.1:{port}/health", proc, 600, notes)
+    _wait_http(board, "speech-serve", f"http://127.0.0.1:{port}/health", proc, 900 if on_gpu else 600, notes)
 
 
 def _start_page(board, stack: Stack, python: Path, ports: dict[str, int], notes: list[str]) -> None:

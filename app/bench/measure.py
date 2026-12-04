@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import platform
 import re
+import subprocess
 from pathlib import Path
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -103,4 +104,27 @@ def host_facts() -> dict[str, object]:
             facts["cgroup_cpu_quota_cores"] = int(quota) / int(period)
     except (OSError, ValueError, ZeroDivisionError):
         pass
+    gpu = _gpu_line()
+    if gpu:
+        facts["gpu"] = gpu
     return facts
+
+
+def _gpu_line() -> str | None:
+    """Имя и память карты, если nvidia-smi отвечает. Нет карты - поля нет."""
+    try:
+        completed = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    line = completed.stdout.strip().splitlines()
+    if not line or not line[0].strip():
+        return None
+    return line[0].strip()

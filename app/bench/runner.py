@@ -652,9 +652,13 @@ def _qwen3_omni_batch(
     card_path: Path,
     model_dir: Path,
     timeout_per_turn: float,
+    *,
+    device: str = "cpu",
+    gpu_gib: int = 16,
+    cpu_gib: int = 80,
 ) -> list[Row]:
     """Load Qwen3-Omni once, then stream one independent result row per input."""
-    batch_dir = out_dir / "qwen3-omni-cpu"
+    batch_dir = out_dir / str(run["id"])
     batch_dir.mkdir(parents=True, exist_ok=True)
     audio_dir = out_dir / "audio" / run["id"]
     audio_dir.mkdir(parents=True, exist_ok=True)
@@ -683,10 +687,21 @@ def _qwen3_omni_batch(
         "--model-dir", str(model_dir),
         "--results-jsonl", str(results_path),
     ]
+    if device != "cpu":
+        argv.extend([
+            "--device", device,
+            "--gpu-gib", str(gpu_gib),
+            "--cpu-gib", str(cpu_gib),
+        ])
     timeout = float(run.get("timeout_startup_s") or 7200) + len(turns) * timeout_per_turn
     rows: list[Row] = []
     processed: set[int] = set()
-    note = "CPU model loads once per batch; each WAV is an independent dialogue."
+    note = (
+        f"GPU load keeps {gpu_gib} GiB on the card and the rest of the weights in RAM. "
+        "Each WAV is an independent dialogue."
+        if device != "cpu" else
+        "CPU model loads once per batch; each WAV is an independent dialogue."
+    )
 
     def accept_record(line: str, rss_kb: int | None) -> None:
         try:
@@ -801,10 +816,20 @@ def _preflight_skip(profile_name: str, run: dict, turns: list[Path], reason: str
     ]
 
 
+def _torch_device(profile: dict) -> str:
+    """PyTorch берёт cuda или cpu. speech.cpp на Linux берёт gpu или cpu."""
+    named = str(profile.get("torch_device") or "").strip()
+    if named:
+        return named
+    speech = str(profile.get("speech_device") or "cpu")
+    return "cpu" if speech == "cpu" else "cuda"
+
+
 def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: list[Path], out_dir: Path) -> list[Row]:
     """Одна технология на все реплики. Чужой вид не подменяется каскадом."""
     kind = run["kind"]
     device = str(profile.get("speech_device") or "cpu")
+    torch_device = _torch_device(profile)
     timeout = float(run.get("timeout_s") or profile.get("timeout_s") or 600)
     if kind == "cascade":
         return _cascade(profile, run, card, turns, out_dir, profile_name)
@@ -838,7 +863,7 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
         missing = None if _interp_has(python, "moshi.offline") else "Нет модуля moshi.offline. Это пакет NVIDIA PersonaPlex, не сервер Kyutai."
         return _command_rows(
             profile_name, run, turns, out_dir,
-            lambda wav, out: personaplex_argv(wav, out, out.with_suffix(".json"), card, device),
+            lambda wav, out: personaplex_argv(wav, out, out.with_suffix(".json"), card, torch_device),
             timeout, note, missing,
         )
     if kind == "moshi":
@@ -850,7 +875,7 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
         missing = None if _interp_has(python, "moshi.run_inference") else "Нет модуля moshi.run_inference. Пакет Kyutai и PersonaPlex оба называются moshi, их не ставят в одно окружение."
         return _command_rows(
             profile_name, run, turns, out_dir,
-            lambda wav, out: moshi_argv(wav, out, device),
+            lambda wav, out: moshi_argv(wav, out, torch_device),
             timeout, note, missing,
         )
     if kind == "qwen-omni":
@@ -863,9 +888,14 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
             lambda wav, out: qwen_argv(wav, out, card),
             timeout, note, None,
         )
-    if kind == "qwen3-omni-cpu":
+    if kind in {"qwen3-omni-cpu", "qwen3-omni-gpu"}:
         skip_reason = os.environ.get("BENCH_QWEN3_OMNI_SKIP_REASON", "").strip()
+        on_gpu = kind == "qwen3-omni-gpu"
+        gpu_gib = int(run.get("gpu_gib") or 16)
         note = (
+            f"Qwen3-Omni loads once per batch. Each WAV is an independent dialogue. "
+            f"{gpu_gib} GiB stay on the GPU and the remaining layers stay in RAM."
+            if on_gpu else
             "Qwen3-Omni is loaded once per batch; every WAV is an independent dialogue. "
             "The CPU run starts only after resource preflight."
         )
@@ -904,6 +934,9 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
             card_path,
             model_dir,
             float(run.get("timeout_per_turn_s") or timeout),
+            device="cuda" if on_gpu else "cpu",
+            gpu_gib=gpu_gib,
+            cpu_gib=int(run.get("cpu_gib") or 80),
         )
     if kind == "freeze":
         note = "Freeze-Omni отвечает на один WAV. Официальный скрипт вызывает CUDA. Русский в README не заявлен."

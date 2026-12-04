@@ -13,14 +13,19 @@ PART_BYTES = 45 * 1024 * 1024
 ARCHIVE_NAME = "cpu-i5-results.zip"
 
 
-def pack_results(src: Path, dest_dir: Path, max_bytes: int = PART_BYTES) -> list[Path]:
+def pack_results(
+    src: Path,
+    dest_dir: Path,
+    max_bytes: int = PART_BYTES,
+    archive_name: str = ARCHIVE_NAME,
+) -> list[Path]:
     """Кладёт файлы src в zip. Если zip больше max_bytes, режет его на части и сам zip удаляет."""
     if max_bytes < 1:
         raise ValueError("max_bytes должен быть больше нуля")
     if not src.is_dir():
         raise FileNotFoundError(f"Нет каталога результатов: {src}")
     dest_dir.mkdir(parents=True, exist_ok=True)
-    archive = dest_dir / ARCHIVE_NAME
+    archive = dest_dir / archive_name
     _write_zip(src, archive)
     size = archive.stat().st_size
     if size <= max_bytes:
@@ -44,7 +49,7 @@ def _split(archive: Path, max_bytes: int) -> list[Path]:
             chunk = handle.read(max_bytes)
             if not chunk:
                 break
-            part = archive.with_name(f"{ARCHIVE_NAME}.{index:03d}")
+            part = archive.with_name(f"{archive.name}.{index:03d}")
             part.write_bytes(chunk)
             parts.append(part)
             index += 1

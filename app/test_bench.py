@@ -13,12 +13,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import server
-from bench.catalog import CPU_ARTICLE_RUNS, load_catalog, order_runs, runs_for
+from bench.adapters.qwen3_omni_cpu import _arguments
+from bench.catalog import CPU_ARTICLE_RUNS, GPU_ARTICLE_RUNS, load_catalog, order_runs, runs_for
+from bench.cpu_prepare import ggml_flags
+from bench.runner import BenchError, _run_process, _torch_device, execute, list_turns, run_cell
 from bench.commands import moshi_argv, personaplex_argv, talk_argv
 from bench.http_calls import complete_chat, encode_multipart
 from bench.lowcostgpu import SUGGESTED_GPU, plan_text
 from bench.report import Row, exit_code
-from bench.runner import BenchError, _run_process, execute, list_turns, run_cell
+
 
 
 def _wav(path: Path) -> None:
@@ -55,6 +58,44 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(ordered, list(CPU_ARTICLE_RUNS))
         self.assertLess(ordered.index("haru-q8"), ordered.index("cascade-gigaam-rnnt-qwen4b-silero"))
         self.assertLess(ordered.index("freeze-omni"), ordered.index("cascade-gigaam-rnnt-qwen4b-silero"))
+
+    def test_gpu_4090_adds_the_planned_cells(self) -> None:
+        catalog = load_catalog()
+        profile = catalog["profiles"]["gpu-4090"]
+        self.assertEqual(profile["speech_device"], "gpu")
+        self.assertEqual(profile["torch_device"], "cuda")
+        self.assertEqual(profile["vram_gib"], 24)
+        self.assertEqual(profile["ram_gib"], 128)
+        ordered = [run["id"] for run in order_runs(runs_for(catalog, "gpu-4090"), GPU_ARTICLE_RUNS)]
+        self.assertEqual(ordered, list(GPU_ARTICLE_RUNS))
+        self.assertIn("haru-q5", ordered)
+        self.assertIn("haru-q6", ordered)
+        self.assertIn("qwen3-omni-gpu", ordered)
+        self.assertIn("cascade-gigaam-rnnt-qwen4b-qwen-voice", ordered)
+        self.assertNotIn("qwen3-omni-cpu", ordered)
+        self.assertNotIn("llama-omni2", ordered)
+        self.assertNotIn("glm4-voice", ordered)
+        cpu_flags = ggml_flags("cpu")
+        gpu_flags = ggml_flags("vulkan")
+        self.assertIn("-DGGML_VULKAN=OFF", cpu_flags)
+        self.assertIn("-DGGML_CUDA=OFF", cpu_flags)
+        self.assertIn("-DGGML_VULKAN=ON", gpu_flags)
+        self.assertIn("-DGGML_CUDA=OFF", gpu_flags)
+        self.assertEqual(_torch_device({"speech_device": "cpu"}), "cpu")
+        self.assertEqual(_torch_device({"speech_device": "gpu", "torch_device": "cuda"}), "cuda")
+        self.assertEqual(_torch_device({"speech_device": "gpu"}), "cuda")
+        args = _arguments([
+            "--persona-json", "card.json",
+            "--model-dir", "models/Qwen3-Omni",
+            "--input", "a.wav",
+            "--output", "b.wav",
+            "--text-output", "c.txt",
+            "--device", "cuda",
+            "--gpu-gib", "16",
+            "--cpu-gib", "80",
+        ])
+        self.assertEqual(args.device, "cuda")
+        self.assertEqual(args.gpu_gib, 16)
 
     def test_commands_keep_one_utterance_and_the_child(self) -> None:
         card = {"name": "Миша", "facts": "Любит динозавров.", "gift": "конструктор"}

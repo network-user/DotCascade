@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 
 MATRIX_PATH = Path(__file__).with_name("matrix.json")
-KINDS = frozenset({"cascade", "haru", "personaplex", "moshi", "qwen-omni", "qwen3-omni-cpu", "freeze", "manual", "remote-text"})
+KINDS = frozenset({
+    "cascade", "haru", "personaplex", "moshi", "qwen-omni",
+    "qwen3-omni-cpu", "qwen3-omni-gpu", "freeze", "manual", "remote-text",
+})
 
 
 class CatalogError(RuntimeError):
@@ -52,6 +55,25 @@ CPU_ARTICLE_RUNS = (
     "cascade-gigaam-ctc-qwen4b-silero",
     "cascade-gigaam-multi-qwen4b-silero",
     "cascade-qwen-asr-qwen4b-silero",
+)
+
+# Прогон статьи на RTX 4090 24 ГБ и 128 ГБ RAM. Сначала речь в речь, затем каскад.
+# Qwen3-Omni в 24 ГБ целиком не входит: 16 ГиБ остаются на карте, остальные слои в RAM.
+GPU_ARTICLE_RUNS = (
+    "haru-q8",
+    "haru-q6",
+    "haru-q5",
+    "haru-q4",
+    "qwen3-omni-gpu",
+    "personaplex",
+    "moshi-file",
+    "qwen25-omni-3b",
+    "freeze-omni",
+    "cascade-gigaam-rnnt-qwen4b-silero",
+    "cascade-gigaam-ctc-qwen4b-silero",
+    "cascade-gigaam-multi-qwen4b-silero",
+    "cascade-qwen-asr-qwen4b-silero",
+    "cascade-gigaam-rnnt-qwen4b-qwen-voice",
 )
 
 

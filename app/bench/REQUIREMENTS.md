@@ -50,6 +50,19 @@ The four cascades keep context across turns within each conversation. Haru and t
 
 On a terminal, `bash scripts/cpu-demo.sh` asks for a missing Telegram bot token, chat id and `HF_TOKEN` before it installs packages. The token prompts do not echo. An empty Telegram answer leaves reporting off. An empty `HF_TOKEN` skips PersonaPlex. A run without a terminal does not ask and keeps the values already in the environment. Telegram reporting stays enabled only when both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are set. `HF_TOKEN` is required only for PersonaPlex. Failed cells are recorded as `unavailable` or `error`, the remaining cells continue, and the final exit code is non-zero when a cell is unavailable or fails. Freeze-Omni is still launched on a CPU host; the official entry point calls CUDA, so that cell can finish as `error` after the weights are downloaded. The script does not rent a GPU or contact LowCostGPU.
 
+## GPU run
+
+`bash scripts/gpu-demo.sh` is the same article on the Timeweb host chosen on 2026-12-04: Intel Core i9-14900KS, 128 GiB RAM, RTX 4090 24 GiB, 79.29 ₽/hour. The script does not rent the server. It expects `nvidia-smi` from the GPU image and does not install the NVIDIA driver. speech.cpp and llama.cpp are built with Vulkan into `build-vulkan`, separate from the CPU build. PyTorch speech-to-speech environments use the CUDA 12.8 wheel. GigaAM stays on the CPU torch wheel.
+
+The profile is `gpu-4090`. On ten default lines it writes 140 rows:
+
+1. Haru 4B Q8_0, Q6_K, Q5_K and Q4_K.
+2. Qwen3-Omni 30B-A3B. The bf16 weights do not fit in 24 GiB, so 16 GiB stay on the card and the remaining layers stay in RAM. The cell is skipped below 128 GiB total RAM, 64 GiB available RAM, 20 GiB of VRAM or 100 GiB of free disk.
+3. PersonaPlex, Moshi, Qwen2.5-Omni 3B and Freeze-Omni, the same skip rules as the CPU run. Freeze-Omni calls CUDA, so on this host it is a real cell rather than an expected failure.
+4. The four Silero cascades from the CPU run, then GigaAM v4 RNN-T with Qwen3-4B Q4 and the Qwen voice `uncle_fu`.
+
+`speech serve` on this profile loads `qwen3-tts-1.7b:q6_k`, `qwen3-asr-0.6b` and `silero-vad` on the GPU. llama.cpp loads Qwen3-4B Q4 with every layer on the GPU. The archive name is `gpu-4090-results.zip`.
+
 ## Results
 
 `results.jsonl` is appended and synced after every completed turn. `results.csv` and `summary.md` are refreshed alongside it. The folder also contains `run.json`, `host.json`, `servers.json`, `status.json`, normalized input audio, the input manifest, generated reply WAV files, per-process stdout and stderr logs, VAD and FFmpeg logs, preparation/server logs and package snapshots for the cascade, Qwen3-Omni and speech-to-speech virtual environments. The Qwen3-Omni batch writes `qwen3-omni-cpu/batch-metrics.json` with model-load time, total batch time, process status and peak RSS.

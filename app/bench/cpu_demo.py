@@ -39,13 +39,16 @@ DEFAULT_CARD = REPO_ROOT / "app" / "bench" / "demo-card.json"
 DEFAULT_TURNS = REPO_ROOT / "out" / "bench" / "sources" / "kseniya"
 SOURCES_SCRIPT = REPO_ROOT / "app" / "bench" / "make_sources.py"
 PROFILE = "cpu-i5"
+ARTICLE_RUNS = CPU_ARTICLE_RUNS
+LABEL = "cpu-demo"
+ARCHIVE_NAME = "cpu-i5-results.zip"
 IDLE_STATUS = '{"state":"idle","events":[]}'
 TELEGRAM_SKIPPED = "Нет TELEGRAM_BOT_TOKEN или TELEGRAM_CHAT_ID"
 
 
 def main(argv: list[str] | None = None) -> int:
     """run без аргументов гоняет cpu-i5. status печатает журнал, ничего не запуская."""
-    parser = argparse.ArgumentParser(description="Демо-прогон cpu-i5 на CPU")
+    parser = argparse.ArgumentParser(description=f"Демо-прогон {PROFILE}")
     parser.add_argument("command", nargs="?", default="run", choices=("run", "status"))
     parser.add_argument("--turns", type=Path, default=None, help="аудиофайл или каталог реплик")
     parser.add_argument("--manifest", type=Path, default=None, help="JSON-манифест нескольких бесед и файлов")
@@ -305,7 +308,7 @@ def _run(
 ) -> int:
     global OUT_DIR, ARCHIVE_DIR
     if _sensitive_path(RUNS_DIR):
-        print("cpu-demo: results path is excluded by the local file-safety rules", file=sys.stderr)
+        print(f"{LABEL}: results path is excluded by the local file-safety rules", file=sys.stderr)
         return 2
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
     OUT_DIR = RUNS_DIR / run_id
@@ -325,7 +328,7 @@ def _run(
     explicit_input = turns_arg is not None or bool(environment_turns) or manifest is not None
     turns = manifest.parent if manifest is not None and turns_arg is None and not environment_turns else _turns_dir(turns_arg)
     generate_default = not explicit_input
-    planned = len(CPU_ARTICLE_RUNS)
+    planned = len(ARTICLE_RUNS)
     _write_host(run_id)
     board.update("run", "running", f"profile={PROFILE}; ячеек={planned}")
     creds = _telegram(board)
@@ -349,7 +352,7 @@ def _run(
     if problem is not None:
         failure = problem
         board.update("sources", "error", problem)
-        print(f"cpu-demo: {problem}", file=sys.stderr)
+        print(f"{LABEL}: {problem}", file=sys.stderr)
     else:
         sent: set[Path] = set()
 
@@ -383,27 +386,27 @@ def _run(
             )
             code = execute(
                 PROFILE, prepared.staging_dir, card, OUT_DIR,
-                allow_missing=False, on_cell=on_cell, run_ids=CPU_ARTICLE_RUNS,
+                allow_missing=False, on_cell=on_cell, run_ids=ARTICLE_RUNS,
                 prepared_inputs=prepared,
                 prepare_models=os.environ.get("BENCH_PREPARE") == "1",
             )
         except PrepareError as exc:
             failure = str(exc)
             board.update("prepare", "error", failure)
-            print(f"cpu-demo: {exc}", file=sys.stderr)
+            print(f"{LABEL}: {exc}", file=sys.stderr)
         except (AudioInputError, BenchError) as exc:
             failure = str(exc)
             board.update("run", "error", failure)
-            print(f"cpu-demo: {exc}", file=sys.stderr)
+            print(f"{LABEL}: {exc}", file=sys.stderr)
         except KeyboardInterrupt:
             code = 130
             failure = "Interrupted by user"
             board.update("run", "interrupted", failure)
-            print("cpu-demo: interrupted; completed rows remain in the journal", file=sys.stderr)
+            print(f"{LABEL}: interrupted; completed rows remain in the journal", file=sys.stderr)
         except Exception as exc:
             failure = f"{type(exc).__name__}: {exc}"
             board.update("run", "error", failure)
-            print(f"cpu-demo: {failure}", file=sys.stderr)
+            print(f"{LABEL}: {failure}", file=sys.stderr)
         finally:
             if stack is not None:
                 _write_servers(stack)
@@ -462,7 +465,7 @@ def _write_run_metadata(
 ) -> None:
     selected = [
         run for run in runs_for(load_catalog(), PROFILE)
-        if run["id"] in CPU_ARTICLE_RUNS
+        if run["id"] in ARTICLE_RUNS
     ]
     try:
         revision = subprocess.run(
@@ -536,10 +539,10 @@ def _publish() -> None:
 def _send_archive(creds: tuple[str, str] | None, board: StatusBoard) -> None:
     """Пишет zip результатов. В Telegram уходит, только если бот задан."""
     try:
-        parts = pack_results(OUT_DIR, ARCHIVE_DIR)
+        parts = pack_results(OUT_DIR, ARCHIVE_DIR, archive_name=ARCHIVE_NAME)
     except Exception as exc:
         board.update("archive", "error", str(exc))
-        print(f"cpu-demo: архив: {exc}", file=sys.stderr)
+        print(f"{LABEL}: архив: {exc}", file=sys.stderr)
         return
     board.update("archive", "ok", f"частей {len(parts)}")
     if creds is None:
@@ -548,7 +551,7 @@ def _send_archive(creds: tuple[str, str] | None, board: StatusBoard) -> None:
     for index, part in enumerate(parts, start=1):
         caption = f"Архив {index}/{total}"
         if total > 1:
-            caption += ". Склеить по порядку: cat cpu-i5-results.zip.* > cpu-i5-results.zip"
+            caption += f". Склеить по порядку: cat {ARCHIVE_NAME}.* > {ARCHIVE_NAME}"
         _send_one(part, creds, board, caption, timeout=300)
 
 
