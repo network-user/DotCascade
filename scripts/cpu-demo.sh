@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Один CPU-прогон статьи после git clone.
-# Использует только переданные через environment credentials, собирает CPU stack,
-# получает модели перед своей ячейкой, снимает уже отработавшие, если на диске тесно,
-# прогоняет все статьи и сохраняет архив.
+# На терминале спрашивает токен бота, id чата и HF_TOKEN, если их ещё нет в окружении.
+# Пустой HF_TOKEN пропускает PersonaPlex, пустой Telegram оставляет отправку выключенной.
+# Собирает CPU stack, получает модели перед своей ячейкой, снимает уже отработавшие,
+# если на диске тесно, прогоняет все статьи и сохраняет архив.
 # status только печатает out/bench/status.json и ничего не качает.
 # Вызов: bash scripts/cpu-demo.sh [run|status]
 set -euo pipefail
@@ -24,6 +25,27 @@ case "${1:-}" in
 esac
 
 if [[ "$cmd" == "run" ]]; then
+    # Без терминала вопросы не задаются: значения остаются теми, что уже в окружении.
+    if [[ -t 0 ]]; then
+        if [[ -z "${TELEGRAM_BOT_TOKEN:-}" ]]; then
+            reply=""
+            read -r -s -p "Токен бота (пустая строка отключает Telegram): " reply || true
+            echo
+            export TELEGRAM_BOT_TOKEN="$reply"
+        fi
+        if [[ -z "${TELEGRAM_CHAT_ID:-}" ]]; then
+            reply=""
+            read -r -p "Id чата (в личке с ботом это id пользователя, пустая строка отключает Telegram): " reply || true
+            export TELEGRAM_CHAT_ID="$reply"
+        fi
+        if [[ -z "${HF_TOKEN:-}" ]]; then
+            reply=""
+            read -r -s -p "HF_TOKEN (пустая строка пропускает PersonaPlex): " reply || true
+            echo
+            export HF_TOKEN="$reply"
+        fi
+        unset reply
+    fi
     if command -v apt-get >/dev/null 2>&1; then
         missing=()
         command -v cmake >/dev/null 2>&1 || missing+=(cmake)
@@ -50,7 +72,6 @@ if [[ "$cmd" == "run" ]]; then
             fi
         fi
     fi
-    # Optional Telegram variables are read only from the environment.
     export BENCH_PREPARE=1
     export BENCH_SEND_ARCHIVE=1
     export DOTCASCADE_NO_OPEN=1
