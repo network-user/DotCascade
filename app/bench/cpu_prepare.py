@@ -71,6 +71,9 @@ class Stack:
         self._procs: list[tuple[str, subprocess.Popen[bytes]]] = []
         self._logs: list[object] = []
         self.endpoints: dict[str, str] = {}
+        # (board, speech, llama, page_python, ports, notes). На Vulkan заполняется,
+        # пока серверы нельзя сажать на карту рядом с Haru и Qwen3-Omni.
+        self.pending: tuple[object, Path | None, Path | None, Path | None, dict[str, int], list[str]] | None = None
 
     def spawn(
         self,
@@ -106,6 +109,10 @@ class Stack:
             handle.close()
         self._procs.clear()
         self._logs.clear()
+        self.pending = None
+        global _ACTIVE_STACK
+        if _ACTIVE_STACK is self:
+            _ACTIVE_STACK = None
 
 
 def prepare(board, log_dir: Path | None = None) -> Stack:
@@ -152,13 +159,21 @@ def prepare(board, log_dir: Path | None = None) -> Stack:
     if page_python is not None:
         _step(board, "gigaam", lambda: _preload_gigaam(page_python), notes)
     llama = _step(board, "llama-build", _ensure_llama, notes)
-    if llama is not None:
-        _start_llama(board, stack, llama, ports["llama"], notes)
-    if speech is not None:
-        _start_speech(board, stack, speech, ports["speech"], notes)
-    if page_python is not None:
-        _start_page(board, stack, page_python, ports, notes)
-    # Серверы уже заняли свою память. Диск смотрится перед ячейкой: к тому моменту Haru уже можно снять.
+    # На 24 ГБ llama и speech serve не сидят рядом с Haru Q8 и Qwen3-Omni.
+    # Каскад в статье последний, поэтому на Vulkan серверы ждут его.
+    global _ACTIVE_STACK
+    if accel == "vulkan":
+        stack.pending = (board, speech, llama, page_python, ports, notes)
+        board.update(
+            "servers",
+            "pending",
+            "llama, speech и страница стартуют перед первым каскадом",
+        )
+        print("cpu-prepare: GPU servers wait until the first cascade", file=sys.stderr)
+    else:
+        _launch_servers(board, stack, speech, llama, page_python, ports, notes)
+    _ACTIVE_STACK = stack
+    # Диск смотрится перед ячейкой: к тому моменту отработавший Haru уже можно снять.
     qwen_id = _article_omni_id()
     qwen_spec = _qwen3_omni_spec(qwen_id)
     qwen_skip = _qwen3_omni_preflight(qwen_spec, check_disk=False)
@@ -182,6 +197,37 @@ def prepare(board, log_dir: Path | None = None) -> Stack:
     else:
         board.update("prepare", "ok")
     return stack
+
+
+_ACTIVE_STACK: Stack | None = None
+
+
+def ensure_servers() -> None:
+    """Поднимает llama, speech и страницу, если GPU-прогон отложил их до каскада."""
+    stack = _ACTIVE_STACK
+    if stack is None or stack.pending is None:
+        return
+    board, speech, llama, page_python, ports, notes = stack.pending
+    stack.pending = None
+    print("cpu-prepare: servers before cascade", file=sys.stderr)
+    _launch_servers(board, stack, speech, llama, page_python, ports, notes)
+
+
+def _launch_servers(
+    board,
+    stack: Stack,
+    speech: Path | None,
+    llama: Path | None,
+    page_python: Path | None,
+    ports: dict[str, int],
+    notes: list[str],
+) -> None:
+    if llama is not None:
+        _start_llama(board, stack, llama, ports["llama"], notes)
+    if speech is not None:
+        _start_speech(board, stack, speech, ports["speech"], notes)
+    if page_python is not None:
+        _start_page(board, stack, page_python, ports, notes)
 
 
 def _step(board, stage: str, action, notes: list[str]):

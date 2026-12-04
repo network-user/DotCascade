@@ -79,7 +79,18 @@ if [[ "$cmd" == "run" ]]; then
 fi
 
 cd "$root/app"
-if command -v python3 >/dev/null 2>&1; then
-    exec python3 -m bench.cpu_demo "$@"
+mkdir -p "$root/out/bench"
+# Токены уже спрошены выше и в этот файл не попадают.
+log="$root/out/bench/cpu-setup.log"
+if [[ "$cmd" != "run" ]]; then
+    log="$root/out/bench/cpu-status.log"
 fi
-exec python -m bench.cpu_demo "$@"
+set +e
+if command -v python3 >/dev/null 2>&1; then
+    python3 -m bench.cpu_demo "$@" 2>&1 | tee -a "$log"
+    code=${PIPESTATUS[0]}
+else
+    python -m bench.cpu_demo "$@" 2>&1 | tee -a "$log"
+    code=${PIPESTATUS[0]}
+fi
+exit "$code"

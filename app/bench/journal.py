@@ -20,7 +20,7 @@ from dataclasses import fields
 from pathlib import Path
 from typing import TextIO
 
-from bench.report import Row, write_summary
+from bench.report import Row, write_summary, write_transcript
 
 
 class JournalError(RuntimeError):
@@ -42,6 +42,7 @@ class Journal:
         self.results_path = self.out_dir / "results.jsonl"
         self.csv_path = self.out_dir / "results.csv"
         self.summary_path = self.out_dir / "summary.md"
+        self.transcript_path = self.out_dir / "transcript.md"
         self._rows: list[Row] = []
         self._loaded = False
         self._needs_separator = False
@@ -149,7 +150,7 @@ class Journal:
             self._needs_separator = False
 
     def finalize(self) -> dict[str, Path]:
-        """Atomically refresh the CSV and Markdown summary exports."""
+        """Atomically refresh the CSV, summary and transcript exports."""
         with self._lock:
             rows = self.rows
             self.out_dir.mkdir(parents=True, exist_ok=True)
@@ -158,10 +159,15 @@ class Journal:
                 self.summary_path,
                 lambda temporary: write_summary(temporary, rows),
             )
+            self._atomic_replace(
+                self.transcript_path,
+                lambda temporary: write_transcript(temporary, rows),
+            )
             return {
                 "jsonl": self.results_path,
                 "csv": self.csv_path,
                 "summary": self.summary_path,
+                "transcript": self.transcript_path,
             }
 
     def _write_csv(self, path: Path, rows: list[Row]) -> None:

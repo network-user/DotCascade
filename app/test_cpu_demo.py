@@ -270,7 +270,7 @@ class CpuDemoTests(unittest.TestCase):
             texts[1:],
             [
                 "Ячейка haru-q4/01.wav: ok",
-                "Ячейка haru-q4/02.wav: error",
+                "Ячейка haru-q4/02.wav: error\nмодель не ответила",
                 "Прогон cpu-i5 завершился с кодом 1: error 1, ok 1",
             ],
         )
@@ -326,7 +326,7 @@ class CpuDemoTests(unittest.TestCase):
         texts = [call.args[0] for call in notify.call_args_list]
         self.assertTrue(texts[0].startswith("Прогон cpu-i5 начался"))
         self.assertIn("Ячейка haru-q4/01.wav: ok", texts)
-        self.assertIn("Ячейка haru-q4/02.wav: error", texts)
+        self.assertIn("Ячейка haru-q4/02.wav: error\nнет ответа", texts)
         self.assertTrue(texts[-1].startswith("Прогон cpu-i5 завершился"))
         self.assertEqual([call.args[0].name for call in send_file.call_args_list], ["reply.wav"])
         self.assertIn(("haru-q4/02.wav", "error", "нет ответа"), updates)

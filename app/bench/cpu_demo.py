@@ -241,12 +241,43 @@ def _cell_stage(row: object) -> str:
 
 def _cell_detail(row: object, token: str) -> str:
     status = _row_field(row, "status")
+    answer = _clip(_row_field(row, "answer_text"), 160)
+    heard = _clip(_row_field(row, "user_text"), 120)
+    reference = _clip(_row_field(row, "reference_text"), 120)
     if status == "ok":
-        detail = "ок"
+        parts: list[str] = []
+        if reference:
+            parts.append(f"эталон: {reference}")
+        if heard and heard != reference:
+            parts.append(f"услышано: {heard}")
+        if answer:
+            parts.append(f"ответ: {answer}")
+        detail = "; ".join(parts) if parts else "ок"
     else:
         error = _row_field(row, "error")
         detail = _clip(error) if error else status or "нет текста"
+        if answer:
+            detail = f"{detail}; ответ: {answer}"
     return redact(detail, token)
+
+
+def _cell_notice(row: object, stage: str, status: str) -> str:
+    """Сообщение в Telegram: статус и сами реплики, если они уже есть."""
+    lines = [f"Ячейка {stage}: {status}"]
+    reference = _clip(_row_field(row, "reference_text"), 240)
+    heard = _clip(_row_field(row, "user_text"), 240)
+    answer = _clip(_row_field(row, "answer_text"), 400)
+    if reference:
+        lines.append(f"Эталон: {reference}")
+    if heard and heard != reference:
+        lines.append(f"Услышано: {heard}")
+    if answer:
+        lines.append(f"Ответ: {answer}")
+    if status != "ok":
+        error = _clip(_row_field(row, "error"), 300)
+        if error:
+            lines.append(error)
+    return "\n".join(lines)
 
 
 def _send_one(
@@ -293,7 +324,7 @@ def _report_cell(board: StatusBoard, creds: tuple[str, str] | None, sent: set[Pa
     if creds is None:
         return
     try:
-        _notify(f"Ячейка {stage}: {status}", creds, board)
+        _notify(_cell_notice(row, stage, status), creds, board)
         _send_row_audio(row, creds, board, stage, sent)
     except Exception as exc:
         board.update("telegram", "error", redact(str(exc), token))
@@ -426,6 +457,9 @@ def _run(
         summary = OUT_DIR / "summary.md"
         if summary.is_file():
             _send_one(summary, creds, board, "Сводка прогона")
+        transcript = OUT_DIR / "transcript.md"
+        if transcript.is_file():
+            _send_one(transcript, creds, board, "Транскрипт прогона")
         _notify(_finish_line(code), creds, board)
     if os.environ.get("BENCH_SEND_ARCHIVE") == "1":
         _send_archive(creds, board)

@@ -3,6 +3,8 @@
 # Цель: Timeweb, Intel Core i9-14900KS, 128 ГБ RAM, RTX 4090 24 ГБ.
 # Прайс на 2026-12-04: 79,29 ₽/час, 58 040 ₽/мес. Скрипт сервер не арендует.
 # speech.cpp и llama.cpp собираются с Vulkan. PyTorch speech-to-speech берёт CUDA-колесо.
+# Серверы каскада поднимает уже сам прогон, перед первой каскадной ячейкой.
+# После вопросов про токены вывод пишется ещё и в out/bench/gpu-setup.log.
 # На терминале спрашивает токен бота, id чата и HF_TOKEN, если их ещё нет в окружении.
 # Вызов: bash scripts/gpu-demo.sh [run|status]
 set -euo pipefail
@@ -49,8 +51,11 @@ if [[ "$cmd" == "run" ]]; then
         exit 1
     fi
     largest=0
-    while IFS=',' read -r name mem; do
+    # Память - последнее поле: в имени карты тоже бывает запятая.
+    while IFS= read -r line; do
+        mem="${line##*,}"
         mem="${mem// /}"
+        name="${line%,*}"
         echo "gpu-demo: ${name}, ${mem} MiB"
         if [[ "$mem" =~ ^[0-9]+$ ]] && (( mem > largest )); then
             largest=$mem
@@ -113,7 +118,18 @@ if [[ "$cmd" == "run" ]]; then
 fi
 
 cd "$root/app"
-if command -v python3 >/dev/null 2>&1; then
-    exec python3 -m bench.gpu_demo "$@"
+mkdir -p "$root/out/bench"
+# Токены уже спрошены выше и в этот файл не попадают.
+log="$root/out/bench/gpu-setup.log"
+if [[ "$cmd" != "run" ]]; then
+    log="$root/out/bench/gpu-status.log"
 fi
-exec python -m bench.gpu_demo "$@"
+set +e
+if command -v python3 >/dev/null 2>&1; then
+    python3 -m bench.gpu_demo "$@" 2>&1 | tee -a "$log"
+    code=${PIPESTATUS[0]}
+else
+    python -m bench.gpu_demo "$@" 2>&1 | tee -a "$log"
+    code=${PIPESTATUS[0]}
+fi
+exit "$code"

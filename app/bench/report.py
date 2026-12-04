@@ -55,6 +55,7 @@ class Row:
     error_type: str = ""
     stdout_log: str = ""
     stderr_log: str = ""
+    stderr_tail: str = ""
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -76,9 +77,11 @@ def write_jsonl(path: Path, rows: list[Row]) -> None:
 
 
 def write_summary(path: Path, rows: list[Row]) -> None:
-    """Короткая таблица для статьи. Полные реплики остаются в jsonl."""
+    """Короткая таблица для статьи. Полные реплики остаются в transcript.md и jsonl."""
     lines = [
         "# Прогон",
+        "",
+        "Полные реплики: transcript.md. Ход прогона: progress.log.",
         "",
         "| Профиль | Прогон | Разговор / ход | Статус | Секунды | RTFx | Вход, с | Память, МБ | Ответ |",
         "|---|---|---|---|---:|---:|---:|---:|---|",
@@ -108,6 +111,54 @@ def write_summary(path: Path, rows: list[Row]) -> None:
             + " |"
         )
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def write_transcript(path: Path, rows: list[Row]) -> None:
+    """Читаемый текст каждой реплики: эталон, распознавание и ответ модели."""
+    lines = [
+        "# Транскрипт",
+        "",
+        "Эталон - текст, который был у записи. Услышано пишется, только когда каскад или модель сами вернули распознавание. Ответ - то, что модель сказала. WER здесь не считается.",
+        "",
+    ]
+    if not rows:
+        lines.append("Реплик пока нет.")
+        lines.append("")
+    for row in rows:
+        turn = f"{row.conversation_id}/{row.turn}" if row.conversation_id else row.turn
+        lines.append(f"## {row.run} / {turn}")
+        lines.append("")
+        lines.append(f"- Статус: {row.status}")
+        if row.seconds is not None:
+            lines.append(f"- Секунды: {row.seconds:.2f}")
+        if row.rtfx is not None:
+            lines.append(f"- RTFx: {row.rtfx:.3f}")
+        if row.exit_code is not None:
+            lines.append(f"- Код выхода: {row.exit_code}")
+        _quote(lines, "Эталон", row.reference_text or row.source_reference_text)
+        heard = row.user_text.strip()
+        reference = (row.reference_text or "").strip()
+        if heard and heard != reference:
+            _quote(lines, "Услышано", heard)
+        _quote(lines, "Ответ", row.answer_text)
+        if row.status != "ok" and row.error:
+            _quote(lines, "Ошибка", row.error)
+        if row.status != "ok" and row.stderr_tail:
+            _quote(lines, "Хвост stderr", row.stderr_tail)
+        if row.audio:
+            lines.append(f"- WAV: `{row.audio}`")
+        lines.append("")
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def _quote(lines: list[str], title: str, text: str) -> None:
+    cleaned = text.replace("\x00", "").strip()
+    if not cleaned:
+        return
+    lines.append(f"### {title}")
+    lines.append("")
+    lines.append(cleaned)
+    lines.append("")
 
 
 def exit_code(rows: list[Row], allow_missing: bool) -> int:

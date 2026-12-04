@@ -432,6 +432,7 @@ def _row(profile: str, run_id: str, turn: str, status: str, **kwargs) -> Row:
         error_type=kwargs.get("error_type", ""),
         stdout_log=kwargs.get("stdout_log", ""),
         stderr_log=kwargs.get("stderr_log", ""),
+        stderr_tail=kwargs.get("stderr_tail", ""),
     )
 
 
@@ -494,6 +495,77 @@ def _cascade(profile: dict, run: dict, card: dict, turns: list[Path], out_dir: P
     return rows
 
 
+_REPLY_KEYS = ("text", "transcript", "answer", "answer_text", "spoken", "output_text", "response")
+
+
+def _text_from_payload(value: object) -> str:
+    """Достаёт сказанный текст из строки, списка реплик или объекта с известным полем."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, list):
+        parts = [_text_from_payload(item) for item in value]
+        return "\n".join(part for part in parts if part).strip()
+    if isinstance(value, dict):
+        for key in _REPLY_KEYS:
+            found = _text_from_payload(value.get(key))
+            if found:
+                return found
+        for key in ("turns", "segments", "messages", "items"):
+            found = _text_from_payload(value.get(key))
+            if found:
+                return found
+    return ""
+
+
+def _sidecar_text(path: Path) -> tuple[str, str]:
+    """Возвращает разобранный текст и сырой файл. Пути нет - обе строки пустые."""
+    if not path.is_file():
+        return "", ""
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return "", ""
+    if not raw or path.suffix.lower() != ".json":
+        return raw, raw
+    try:
+        parsed = _text_from_payload(json.loads(raw))
+    except json.JSONDecodeError:
+        return raw, raw
+    return parsed, raw
+
+
+def _reply_text(kind: str, stdout: str, text_path: Path, json_path: Path) -> str:
+    """Текст ответа. У PersonaPlex файл --output-text важнее stdout."""
+    stdout_text = stdout.strip()
+    file_text, _file_raw = _sidecar_text(text_path)
+    json_text, json_raw = _sidecar_text(json_path)
+    if kind == "personaplex" and json_text:
+        return json_text
+    if stdout_text:
+        return stdout_text
+    if file_text:
+        return file_text
+    if json_text:
+        return json_text
+    if kind == "personaplex":
+        return json_raw
+    return ""
+
+
+def _stderr_tail(text: str, limit: int = 800) -> str:
+    cleaned = text.replace("\x00", "").strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[-limit:]
+
+
+def _file_tail(path: Path, limit: int = 800) -> str:
+    try:
+        return _stderr_tail(path.read_text(encoding="utf-8", errors="replace"), limit)
+    except OSError:
+        return ""
+
+
 def _command_rows(
     profile_name: str,
     run: dict,
@@ -524,15 +596,18 @@ def _command_rows(
             argv_for(wav, out_wav), timeout,
             stdout_log=stdout_path, stderr_log=stderr_path,
         )
-        spoken = stdout.strip()
-        text_output = out_wav.with_suffix(".txt")
-        if run["kind"] == "qwen3-omni-cpu" and text_output.is_file():
-            spoken = text_output.read_text(encoding="utf-8", errors="replace").strip()
-        sidecar = out_wav.with_suffix(".json")
-        if not spoken and sidecar.is_file():
-            spoken = sidecar.read_text(encoding="utf-8", errors="replace")
+        spoken = _reply_text(
+            str(run.get("kind") or ""),
+            stdout,
+            out_wav.with_suffix(".txt"),
+            out_wav.with_suffix(".json"),
+        )
         source = wav.with_suffix(".txt")
-        source_text = source.read_text(encoding="utf-8").strip() if source.is_file() else ""
+        try:
+            source_text = source.read_text(encoding="utf-8").strip() if source.is_file() else ""
+        except OSError:
+            source_text = ""
+        tail = _stderr_tail(stderr) if code != 0 or not spoken else ""
         timing = timing_lines(stderr)
         model_load_seconds, inference_seconds = model_phase_times(stderr)
         heard = _wav_seconds(out_wav)
@@ -542,7 +617,6 @@ def _command_rows(
             _emit(rows, _row(
                 profile_name, run["id"], wav.name, "ok",
                 seconds=seconds,
-                user_text=source_text,
                 answer_text=spoken,
                 audio=str(out_wav),
                 note=note,
@@ -551,16 +625,17 @@ def _command_rows(
                 model_load_seconds=model_load_seconds,
                 inference_seconds=inference_seconds,
                 input_file=wav,
+                reference_text=source_text,
                 started_utc=started_utc,
                 exit_code=code,
                 stdout_log=str(stdout_path),
                 stderr_log=str(stderr_path),
+                stderr_tail=tail,
             ))
         else:
             _emit(rows, _row(
                 profile_name, run["id"], wav.name, "error",
                 seconds=seconds,
-                user_text=source_text,
                 answer_text=spoken,
                 error=stderr or f"Код выхода {code}",
                 note=note,
@@ -569,11 +644,13 @@ def _command_rows(
                 model_load_seconds=model_load_seconds,
                 inference_seconds=inference_seconds,
                 input_file=wav,
+                reference_text=source_text,
                 started_utc=started_utc,
                 exit_code=code,
                 error_type="TimeoutError" if code == 124 else "ProcessError",
                 stdout_log=str(stdout_path),
                 stderr_log=str(stderr_path),
+                stderr_tail=tail,
             ))
     return rows
 
@@ -726,6 +803,13 @@ def _qwen3_omni_batch(
         inference_seconds = _number(result.get("inference_seconds"))
         load_seconds = _number(result.get("load_seconds")) if index == 1 else 0.0
         error = str(result.get("error") or "")
+        spoken = str(result.get("text") or "").strip()
+        text_output = Path(str(jobs[index - 1]["text_output"]))
+        if not spoken and text_output.is_file():
+            try:
+                spoken = text_output.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                spoken = ""
         timing = (
             f"batch {result.get('batch_index')}/{result.get('batch_size')} "
             f"id={result.get('batch_id')} "
@@ -737,7 +821,7 @@ def _qwen3_omni_batch(
             seconds=inference_seconds,
             model_load_seconds=load_seconds,
             inference_seconds=inference_seconds,
-            answer_text=str(result.get("text") or ""),
+            answer_text=spoken,
             audio=str(output) if status == "ok" else "",
             error=error,
             error_type="InferenceError" if status != "ok" else "",
@@ -748,6 +832,7 @@ def _qwen3_omni_batch(
             exit_code=0 if status == "ok" else 1,
             stdout_log=str(stdout_path),
             stderr_log=str(stderr_path),
+            stderr_tail="" if status == "ok" else _file_tail(stderr_path),
         ))
 
     process_code, _, _, batch_seconds, final_rss_kb = _run_process(
@@ -764,12 +849,24 @@ def _qwen3_omni_batch(
                     accept_record(line, final_rss_kb)
         except (OSError, UnicodeError):
             pass
+    try:
+        stderr_tail = _stderr_tail(stderr_path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        stderr_tail = ""
     for index, wav in enumerate(turns, start=1):
         if index in processed:
             continue
+        text_output = Path(str(jobs[index - 1]["text_output"]))
+        recovered = ""
+        if text_output.is_file():
+            try:
+                recovered = text_output.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                recovered = ""
         _emit(rows, _row(
             profile_name, run["id"], wav.name, "error",
             input_file=wav,
+            answer_text=recovered,
             error=(
                 f"Qwen3-Omni adapter exited with code {process_code} before turn {index}; "
                 f"inspect {stderr_path}"
@@ -779,6 +876,8 @@ def _qwen3_omni_batch(
             timing=f"batch wall {batch_seconds:.2f} s",
             stderr_log=str(stderr_path),
             stdout_log=str(stdout_path),
+            stderr_tail=stderr_tail,
+            exit_code=process_code,
         ))
     metrics_path = batch_dir / "batch-metrics.json"
     metrics_path.write_text(
@@ -969,6 +1068,29 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
     return [_row(profile_name, run["id"], "-", "error", error=f"Вид {kind} не подключен")]
 
 
+def _write_progress(out_dir: Path, row: Row) -> None:
+    """Одна строка в stderr и в progress.log, чтобы по SSH было видно эталон и ответ."""
+    answer = " ".join((row.answer_text or "").split())
+    reference = " ".join((row.reference_text or row.source_reference_text or "").split())
+    heard = " ".join((row.user_text or "").split())
+    error = " ".join((row.error or "").split())
+    seconds = "" if row.seconds is None else f"{row.seconds:.2f}"
+    rtfx = "" if row.rtfx is None else f"{row.rtfx:.3f}"
+    line = (
+        f"{_utc_now()} {row.run}/{row.turn} {row.status} "
+        f"seconds={seconds} rtfx={rtfx} "
+        f"эталон={reference[:160]} услышано={heard[:160]} ответ={answer[:200]}"
+    )
+    if error and row.status != "ok":
+        line += f" ошибка={error[:200]}"
+    print(line, file=sys.stderr)
+    try:
+        with (out_dir / "progress.log").open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError as exc:
+        print(f"bench: progress.log: {exc}", file=sys.stderr)
+
+
 def execute(
     profile_name: str,
     turns_dir: Path,
@@ -1063,8 +1185,6 @@ def execute(
             row.input_offset_start_s = float(meta["offset_start_s"])
             row.input_offset_end_s = float(meta["offset_end_s"])
             row.segment_index = meta["segment_index"]
-            if not row.user_text and row.reference_text:
-                row.user_text = row.reference_text
         row.run_id = row.run_id or execution_id
         if row.output_seconds is None and row.audio:
             output_path = Path(row.audio)
@@ -1077,6 +1197,7 @@ def execute(
                     row.output_size_bytes = None
         if row.rtfx is None and row.input_seconds is not None and row.seconds and row.seconds > 0:
             row.rtfx = row.input_seconds / row.seconds
+        _write_progress(out_dir, row)
         journal.append(row)
         journal.finalize()
         current_rows.append(row)
@@ -1101,6 +1222,10 @@ def execute(
         for run in selected:
             try:
                 try:
+                    if str(run.get("kind")) == "cascade":
+                        from bench.cpu_prepare import ensure_servers
+
+                        ensure_servers()
                     if prepare_models:
                         ensure_run(run)
                     produced = run_cell(profile_name, profile, run, card, turns, out_dir)

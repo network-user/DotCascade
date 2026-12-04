@@ -15,12 +15,14 @@ from pathlib import Path
 import server
 from bench.adapters.qwen3_omni_cpu import _arguments
 from bench.catalog import CPU_ARTICLE_RUNS, GPU_ARTICLE_RUNS, load_catalog, order_runs, runs_for
-from bench.cpu_prepare import ggml_flags
-from bench.runner import BenchError, _run_process, _torch_device, execute, list_turns, run_cell
+from bench.cpu_prepare import Stack, ensure_servers, ggml_flags
+from bench.journal import Journal
+from bench.runner import BenchError, _reply_text, _run_process, _torch_device, execute, list_turns, run_cell
 from bench.commands import moshi_argv, personaplex_argv, talk_argv
 from bench.http_calls import complete_chat, encode_multipart
 from bench.lowcostgpu import SUGGESTED_GPU, plan_text
 from bench.report import Row, exit_code
+import bench.cpu_prepare as cpu_prepare
 
 
 
@@ -266,6 +268,73 @@ class WireTests(unittest.TestCase):
         self.assertEqual(exit_code(missing, True), 0)
         skipped = [Row("p", "r", "01.wav", "skipped", None, "", "", "", "мало памяти", "")]
         self.assertEqual(exit_code(skipped, False), 0)
+
+
+class TranscriptTests(unittest.TestCase):
+    def test_personaplex_prefers_parsed_output_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            text = root / "turn.txt"
+            payload = root / "turn.json"
+            text.write_text("из файла txt", encoding="utf-8")
+            payload.write_text(
+                json.dumps({"turns": [{"text": "hello there"}, {"text": "friend"}]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            spoken = _reply_text("personaplex", "stdout noise", text, payload)
+            self.assertEqual(spoken, "hello there\nfriend")
+            self.assertEqual(_reply_text("haru", "модель сказала", text, payload), "модель сказала")
+            self.assertEqual(_reply_text("moshi", "", text, root / "missing.json"), "из файла txt")
+
+    def test_transcript_keeps_reference_and_reply(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            row = Row(
+                profile="gpu-4090",
+                run="haru-q8",
+                turn="01.wav",
+                status="ok",
+                seconds=2.5,
+                user_text="",
+                answer_text="Здравствуй",
+                audio="out/reply.wav",
+                error="",
+                note="",
+                reference_text="Привет, Дед Мороз",
+                rtfx=0.4,
+            )
+            journal = Journal(out)
+            journal.append(row)
+            paths = journal.finalize()
+            text = paths["transcript"].read_text(encoding="utf-8")
+            self.assertIn("Привет, Дед Мороз", text)
+            self.assertIn("Здравствуй", text)
+            self.assertNotIn("### Услышано", text)
+            self.assertIn("transcript.md", paths["summary"].read_text(encoding="utf-8"))
+            self.assertIn("haru-q8", text)
+            payload = row.as_dict()
+            payload.pop("stderr_tail")
+            (out / "results.jsonl").write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+            loaded = Journal(out).load_existing()
+            self.assertEqual(loaded[0].answer_text, "Здравствуй")
+            self.assertEqual(loaded[0].stderr_tail, "")
+
+    def test_ensure_servers_starts_a_pending_stack_once(self) -> None:
+        calls: list[tuple] = []
+        stack = Stack()
+        stack.pending = ("board", None, None, None, {}, [])
+        previous = cpu_prepare._ACTIVE_STACK
+        original = cpu_prepare._launch_servers
+        cpu_prepare._ACTIVE_STACK = stack
+        cpu_prepare._launch_servers = lambda *args: calls.append(args)
+        try:
+            ensure_servers()
+            ensure_servers()
+        finally:
+            cpu_prepare._launch_servers = original
+            cpu_prepare._ACTIVE_STACK = previous
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(stack.pending)
 
 
 if __name__ == "__main__":
