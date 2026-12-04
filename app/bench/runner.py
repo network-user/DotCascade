@@ -14,7 +14,7 @@ from pathlib import Path
 from dialogue import Dialogue
 from llm_client import _polish_spoken
 
-from bench.catalog import CatalogError, load_catalog, runs_for
+from bench.catalog import CatalogError, load_catalog, order_runs, runs_for
 from bench.commands import (
     freeze_argv,
     moshi_argv,
@@ -334,10 +334,16 @@ def execute(
     out_dir: Path,
     allow_missing: bool,
     on_cell: Callable[[Row], None] | None = None,
+    *,
+    run_ids: tuple[str, ...] | None = None,
 ) -> int:
-    """Пишет results.jsonl и summary.md. Код выхода 1, если ячейка сломалась."""
+    """Пишет results.jsonl и summary.md. Код выхода 1, если ячейка сломалась.
+
+    run_ids задаёт порядок статьи. Id, которого нет в профиле, пропускается.
+    Прогон профиля, не названный в run_ids, идёт после названных.
+    """
     catalog = load_catalog()
-    selected = runs_for(catalog, profile_name)
+    selected = order_runs(runs_for(catalog, profile_name), run_ids)
     profile = catalog["profiles"][profile_name]
     card = load_card(card_path)
     turns = list_turns(turns_dir)

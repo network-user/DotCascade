@@ -37,7 +37,7 @@
       "id": "cascade-gigaam-ctc-qwen4b-silero",
       "kind": "cascade",
       "title": "GigaAM v4 CTC, Qwen3-4B, Silero eugene",
-      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "profiles": ["local", "gpu-instance"],
       "asr": "gigaam:v4_ctc",
       "text_model": "qwen3-4b",
       "voice": "silero:eugene"
@@ -46,7 +46,7 @@
       "id": "cascade-gigaam-multi-qwen4b-silero",
       "kind": "cascade",
       "title": "GigaAM multilingual v2, Qwen3-4B, Silero eugene",
-      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "profiles": ["local", "gpu-instance"],
       "asr": "gigaam:multilingual_v2_rnnt",
       "text_model": "qwen3-4b",
       "voice": "silero:eugene"
@@ -64,7 +64,7 @@
       "id": "cascade-gigaam-rnnt-qwen4b-qwen-voice",
       "kind": "cascade",
       "title": "GigaAM v4 RNN-T, Qwen3-4B, Qwen uncle_fu",
-      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "profiles": ["local", "gpu-instance"],
       "asr": "gigaam:v4_rnnt",
       "text_model": "qwen3-4b",
       "voice": "qwen:uncle_fu"
@@ -81,7 +81,7 @@
       "id": "haru-q5",
       "kind": "haru",
       "title": "Haru 4B Q5_K",
-      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "profiles": ["local", "gpu-instance"],
       "model": "haru-4b:q5_k",
       "max_seconds": 120
     },
@@ -89,7 +89,7 @@
       "id": "haru-q6",
       "kind": "haru",
       "title": "Haru 4B Q6_K",
-      "profiles": ["local", "cpu-i5", "gpu-instance"],
+      "profiles": ["local", "gpu-instance"],
       "model": "haru-4b:q6_k",
       "max_seconds": 120
     },

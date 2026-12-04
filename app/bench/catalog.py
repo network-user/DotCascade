@@ -38,9 +38,29 @@ def load_catalog(path: Path | None = None) -> dict:
     return raw
 
 
+# Прогон статьи на CPU. Сначала речь в речь, затем каскад.
+# Q5/Q6, CTC, multilingual и голос Qwen остаются в матрице для GPU, но не здесь.
+CPU_ARTICLE_RUNS = (
+    "haru-q8",
+    "haru-q4",
+    "personaplex",
+    "cascade-gigaam-rnnt-qwen4b-silero",
+    "cascade-qwen-asr-qwen4b-silero",
+)
+
+
 def runs_for(catalog: dict, profile: str) -> list[dict]:
     """Прогоны одного профиля в порядке матрицы."""
     if profile not in catalog["profiles"]:
         known = ", ".join(catalog["profiles"])
         raise CatalogError(f"Нет профиля {profile}. В матрице есть: {known}")
     return [run for run in catalog["runs"] if profile in run["profiles"]]
+
+
+def order_runs(runs: list[dict], run_ids: tuple[str, ...] | None = None) -> list[dict]:
+    """Ставит названные id впереди. Остальные сохраняют порядок матрицы."""
+    if not run_ids:
+        return list(runs)
+    rank = {run_id: index for index, run_id in enumerate(run_ids)}
+    tail = len(rank)
+    return sorted(runs, key=lambda run: rank.get(str(run.get("id") or ""), tail))

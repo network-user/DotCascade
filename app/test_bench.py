@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import server
-from bench.catalog import load_catalog, runs_for
+from bench.catalog import CPU_ARTICLE_RUNS, load_catalog, order_runs, runs_for
 from bench.commands import moshi_argv, personaplex_argv, talk_argv
 from bench.http_calls import complete_chat, encode_multipart
 from bench.lowcostgpu import SUGGESTED_GPU, plan_text
@@ -34,13 +34,22 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("cpu-i5", catalog["profiles"])
         self.assertIn("gpu-instance", catalog["profiles"])
         self.assertIn("gpu-serverless", catalog["profiles"])
-        cpu = {run["id"] for run in runs_for(catalog, "cpu-i5")}
+        cpu = [run["id"] for run in runs_for(catalog, "cpu-i5")]
         gpu = {run["id"] for run in runs_for(catalog, "gpu-instance")}
         remote = [run["kind"] for run in runs_for(catalog, "gpu-serverless")]
+        self.assertEqual(set(cpu), set(CPU_ARTICLE_RUNS))
         self.assertIn("personaplex", cpu)
         self.assertNotIn("moshi-file", cpu)
+        self.assertNotIn("haru-q5", cpu)
         self.assertIn("moshi-file", gpu)
+        self.assertIn("haru-q5", gpu)
         self.assertEqual(remote, ["remote-text"])
+
+    def test_article_order_puts_speech_ahead_of_the_cascade(self) -> None:
+        catalog = load_catalog()
+        ordered = [run["id"] for run in order_runs(runs_for(catalog, "cpu-i5"), CPU_ARTICLE_RUNS)]
+        self.assertEqual(ordered, list(CPU_ARTICLE_RUNS))
+        self.assertLess(ordered.index("haru-q8"), ordered.index("cascade-gigaam-rnnt-qwen4b-silero"))
 
     def test_commands_keep_one_utterance_and_the_child(self) -> None:
         card = {"name": "Миша", "facts": "Любит динозавров.", "gift": "конструктор"}

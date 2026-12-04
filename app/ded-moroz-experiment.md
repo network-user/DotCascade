@@ -78,8 +78,8 @@ Serverless - это URL. Шаблон vLLM говорит OpenAI `chat/completio
 Профили в `app/bench/matrix.json`:
 
 - `local` - домашний каскад и попытка Haru на RTX 3060.
-- `cpu-i5` - тот же каскад и Haru Q4/Q5/Q6/Q8 на CPU, плюс PersonaPlex с `--cpu-offload`.
-- `gpu-instance` - каскад, Haru, PersonaPlex, файл Kyutai Moshi, Qwen2.5-Omni 3B, Freeze-Omni если задан `BENCH_FREEZE_ROOT`.
+- `cpu-i5` - прогон статьи на процессоре, одна команда `bash scripts/cpu-demo.sh`. Сначала речь в речь: Haru Q8_0, Haru Q4_K, PersonaPlex, если в начале задан `HF_TOKEN` и на Hugging Face принята лицензия `nvidia/personaplex-7b-v1`. Затем каскад: GigaAM v4 RNN-T + Qwen3-4B + Silero v5.6 `eugene`, и Qwen3-ASR 0.6B + тот же Qwen3-4B + тот же Silero. CTC, multilingual, голос Qwen и Haru Q5/Q6 в этот профиль не входят. Qwen2.5-Omni, Qwen3-Omni, Moshi, Step-Audio, Kimi-Audio и Freeze-Omni на CPU без CUDA не стартуют.
+- `gpu-instance` - заготовка под видеокарту, скрипт её не арендует: каскад, Haru включая Q5/Q6, PersonaPlex, файл Kyutai Moshi, Qwen2.5-Omni 3B, Freeze-Omni если задан `BENCH_FREEZE_ROOT`.
 - `gpu-serverless` - только текст на `BENCH_LLM_BASE`. Голос не синтезируется. Токен DPAPI не читается.
 
 LLaMA-Omni2 и GLM-4-Voice в матрице как пометки: у первого два скрипта и некоммерческие веса, у второго в README нет входа одним файлом. Mini-Omni, живой сервер Moshi без файла и Qwen3-Omni (в README от 78 ГБ) в прогон не входят, в статье остаются объяснением.
@@ -96,7 +96,7 @@ LLaMA-Omni2 и GLM-4-Voice в матрице как пометки: у перв�
 
 На чистой машине нет пакета Silero v5.6 (`models/silero_v5_6_ru.pt`), файл в gitignore. Если его нет, `make_sources.py` падает сразу и веса не скачивает. `scripts/run.ps1` пакет скачивает.
 
-Одна команда на CPU-сервере после клона: `bash scripts/cpu-demo.sh`. На Windows: `powershell -File scripts/cpu-demo.ps1`. Статус без моделей: тот же вызов с аргументом `status`, файл `out/bench/status.json`. Telegram только при обоих `TELEGRAM_BOT_TOKEN` и `TELEGRAM_CHAT_ID`. Иначе прогон идёт дальше, а доска пишет, что Telegram выключен. Каждая законченная ячейка обновляет доску и, если бот задан, шлёт строку и wav из поля `audio`. `summary.md` уходит один раз в конце. Сбой одной ячейки не останавливает остальные. На арендованном сервере этот прогон ещё не запускался. Команды, которая сама поднимает видеокарту, нет.
+Одна команда на CPU-сервере после клона: `bash scripts/cpu-demo.sh`. На tty она спрашивает токен бота, id чата и необязательный `HF_TOKEN`, затем сама ставит недостающие пакеты, если есть беспарольный sudo, собирает speech.cpp и llama.cpp, качает веса и поднимает страницу. В конце шлёт zip результатов. Файл больше 45 МБ режется на `cpu-i5-results.zip.001` и дальше. Склейка: `cat cpu-i5-results.zip.* > cpu-i5-results.zip`. На Windows `powershell -File scripts/cpu-demo.ps1` только гоняет уже поднятый стек и ничего не собирает. Статус без моделей: тот же вызов с аргументом `status`, файл `out/bench/status.json`. Telegram только при обоих `TELEGRAM_BOT_TOKEN` и `TELEGRAM_CHAT_ID`. Иначе прогон идёт дальше, а доска пишет, что Telegram выключен. Каждая законченная ячейка обновляет доску и, если бот задан, шлёт строку и wav из поля `audio`. `summary.md` уходит один раз в конце. Сбой одной ячейки не останавливает остальные. На арендованном сервере этот прогон ещё не запускался. Команды, которая сама поднимает видеокарту, нет.
 
 - Нарезки длинного разговора на реплики. Синтетические фразы уже отдельные wav, резать их не нужно.
 - Аренды. Её делает автор, по `gpu-plan` и по строке i5-14500. Месяц не берётся.
