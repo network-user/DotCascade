@@ -829,6 +829,17 @@ class Handler(BaseHTTPRequestHandler):
         return b"".join(parts)
 
 
+def _preload_silero() -> None:
+    """Греет Silero v5 до первой реплики. Ошибка здесь не роняет страницу."""
+    try:
+        from silero_voice import preload
+
+        preload()
+        print("[server] Silero v5 готов")
+    except Exception as exc:
+        print(f"[server] Silero v5 загрузится на первой фразе: {exc}")
+
+
 def _preload_asr() -> None:
     """Качает GigaAM v4 до первой фразы. Ошибка здесь не роняет страницу."""
     try:
@@ -847,6 +858,7 @@ def main() -> None:
     server.daemon_threads = True
     print(f"Дед Мороз слушает: http://{HOST}:{PORT}/")
     print(f"Страница: {PAGE_DIR}")
+    threading.Thread(target=_preload_silero, daemon=True).start()
     threading.Thread(target=_preload_asr, daemon=True).start()
     if os.environ.get("DOTCASCADE_NO_OPEN") != "1":
         threading.Timer(0.8, lambda: os.startfile(f"http://{HOST}:{PORT}/")).start()

@@ -128,6 +128,10 @@ if ($LASTEXITCODE -ne 0) {
     if ($LASTEXITCODE -ne 0) { throw "gigaam install failed" }
 }
 
+Write-Host "Silero v5..."
+& $python -c "import sys; sys.path.insert(0, sys.argv[1]); from silero_voice import ensure_model; print(ensure_model())" (Join-Path $root "app")
+if ($LASTEXITCODE -ne 0) { throw "Silero v5 package is missing" }
+
 Write-Host "Page: http://127.0.0.1:8765/"
 try {
     & $python (Join-Path $root "app\server.py")

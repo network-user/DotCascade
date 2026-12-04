@@ -308,7 +308,7 @@ export class TalkPanel {
   #showVoiceHint() {
     const option = $('ded-voice').selectedOptions[0];
     $('ded-voice-hint').textContent = option?.dataset.hint
-      || 'Silero считает процессор. Qwen — те же голоса, что во вкладке «Сказать», на видеокарте.';
+      || 'Ответы в звонке говорит Silero v5 на процессоре. Qwen ниже: те же голоса, что во вкладке «Сказать», на видеокарте.';
   }
 
   /**
