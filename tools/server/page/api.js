@@ -83,15 +83,24 @@ export async function addVoice(name, recording, task = 'synthesis') {
 }
 
 /**
- * Speaks `request`, a create speech request without its format, as a stream of events: {type: "start", rate}, then
- * {type: "audio", samples} with each chunk of 16-bit samples as it is made, and lastly {type: "done", seed, samples,
- * stop}. Aborting `signal` stops the request.
+ * Speaks `request` with the synthesis model speech.cpp holds. Events are {type: "start", rate}, then
+ * {type: "audio", samples} for each chunk of 16-bit samples, then {type: "done", seed, samples, stop}.
+ * Aborting `signal` stops the request.
  */
 export async function* speak(request, signal) {
-  const response = await call('/v1/audio/speech', {
+  yield* speakStream('/v1/audio/speech', { ...request, response_format: 'pcm', stream_format: 'sse' }, signal);
+}
+
+/** Speaks with a Silero voice from the call catalog. The page's player reads the same events as `speak`. */
+export async function* speakSilero(request, signal) {
+  yield* speakStream('/api/speak', { input: request.input, voice: request.voice }, signal);
+}
+
+async function* speakStream(path, request, signal) {
+  const response = await call(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...request, response_format: 'pcm', stream_format: 'sse' }),
+    body: JSON.stringify(request),
     signal,
   });
   yield { type: 'start', rate: Number(response.headers.get('X-Sample-Rate')) };

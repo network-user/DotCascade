@@ -23,6 +23,7 @@ API:
     POST /api/turn       multipart(session_id + file|text) или json {"session_id","text"}
                          -> {"user_text","answer_text","audio_url"}
     POST /api/turn/stream  тот же вход, ответ ndjson: user, answer, pcm (base64), done
+    POST /api/speak      {"input","voice":"silero:…"} -> SSE speech.audio, как у speech.cpp
     POST /api/interrupt  {"session_id"} -> {"interrupted": bool}
     GET  /api/audio/{id} -> WAV
 
@@ -55,6 +56,7 @@ from speech_client import (
     default_voice_id,
     open_pcm,
     resolve_voice,
+    speech_sse,
     synthesize,
     transcribe,
     voice_catalog,
@@ -241,6 +243,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/session",
             "/api/turn",
             "/api/turn/stream",
+            "/api/speak",
             "/api/interrupt",
             "/api/asr-models",
             "/api/asr-models/remove",
@@ -264,6 +267,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._handle_turn()
             elif path == "/api/turn/stream":
                 self._handle_turn_stream()
+            elif path == "/api/speak":
+                self._handle_speak_silero()
             elif path == "/api/interrupt":
                 self._handle_interrupt()
             elif path == "/api/asr-models":
@@ -594,6 +599,36 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return user_text
 
+    def _handle_speak_silero(self) -> None:
+        """Текст вкладки «Сказать» голосом Silero. Поток тот же, что speech.cpp отдаёт для pcm+sse."""
+        data = self._parse_payload()
+        voice = data.get("voice")
+        text = data.get("input")
+        if not isinstance(voice, str) or not voice.startswith("silero:"):
+            raise ValueError("Этот запрос ждёт голос Silero")
+        if not isinstance(text, str):
+            raise ValueError("Нужен текст input")
+        rate, stream = open_pcm(text, voice)
+        try:
+            pcm = stream.read()
+        finally:
+            stream.close()
+        self.close_connection = True
+        self.protocol_version = "HTTP/1.1"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Sample-Rate", str(rate))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self._streaming = True
+        try:
+            for frame in speech_sse(pcm):
+                self.wfile.write(frame)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
     def _begin_ndjson(self) -> None:
         self._streaming = True
         self.close_connection = True
@@ -829,6 +864,17 @@ class Handler(BaseHTTPRequestHandler):
         return b"".join(parts)
 
 
+def _preload_silero() -> None:
+    """Греет Silero v5 до первой реплики. Ошибка здесь не роняет страницу."""
+    try:
+        from silero_voice import preload
+
+        preload()
+        print("[server] Silero v5 готов")
+    except Exception as exc:
+        print(f"[server] Silero v5 загрузится на первой фразе: {exc}")
+
+
 def _preload_asr() -> None:
     """Качает GigaAM v4 до первой фразы. Ошибка здесь не роняет страницу."""
     try:
@@ -847,6 +893,7 @@ def main() -> None:
     server.daemon_threads = True
     print(f"Дед Мороз слушает: http://{HOST}:{PORT}/")
     print(f"Страница: {PAGE_DIR}")
+    threading.Thread(target=_preload_silero, daemon=True).start()
     threading.Thread(target=_preload_asr, daemon=True).start()
     if os.environ.get("DOTCASCADE_NO_OPEN") != "1":
         threading.Timer(0.8, lambda: os.startfile(f"http://{HOST}:{PORT}/")).start()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -15,9 +16,9 @@ BASE_URL = "http://127.0.0.1:8091"
 TIMEOUT_SECONDS = 300
 
 DEFAULT_VOICE = "uncle_fu"
-# Группы в форме звонка. Qwen — те же девять дикторов, что вкладка «Сказать»
-# берёт из загруженной модели. Silero живёт только здесь: на процессоре.
-SILERO_GROUP = "Silero, на процессоре"
+# Группы в форме звонка. Ответы в реальном времени говорит Silero v5 на процессоре.
+# Qwen: те же девять дикторов, что вкладка «Сказать» берёт из загруженной модели.
+SILERO_GROUP = "Silero v5, основной голос звонка"
 QWEN_GROUP = "Qwen, те же, что во вкладке «Сказать»"
 
 def _silero(speaker: str, name: str, hint: str) -> dict[str, str]:
@@ -45,11 +46,11 @@ def _qwen(speaker: str, gloss: str, native: str) -> dict[str, str]:
 
 # Порядок Qwen как на вкладке «Сказать»: язык тембра по-русски, внутри языка как в модели.
 VOICES = (
-    _silero("eugene", "Евгений", "Русский мужской. Считает процессор, видеокарту не занимает."),
-    _silero("aidar", "Айдар", "Второй русский мужской того же движка, тоже на процессоре."),
-    _silero("kseniya", "Ксения", "Русский женский. Считает процессор, видеокарту не занимает."),
-    _silero("baya", "Бая", "Другой русский женский того же движка, тоже на процессоре."),
-    _silero("xenia", "русский женский", "Ещё один русский женский голос Silero, на процессоре."),
+    _silero("eugene", "Евгений", "Основной голос ответов. Русский мужской, Silero v5, на процессоре."),
+    _silero("aidar", "Айдар", "Русский мужской, Silero v5, на процессоре."),
+    _silero("kseniya", "Ксения", "Русский женский, Silero v5, на процессоре."),
+    _silero("baya", "Бая", "Другой русский женский, Silero v5, на процессоре."),
+    _silero("xenia", "Ксения вторая", "Ещё один русский женский, Silero v5, на процессоре."),
     _qwen("aiden", "солнечный американский мужской", "английский"),
     _qwen("ryan", "энергичный мужской", "английский"),
     _qwen("dylan", "молодой пекинский мужской", "китайский"),
@@ -187,6 +188,22 @@ def synthesize(text: str, voice_id: str | None = None, instructions: str | None 
             continue
         break
     raise SpeechError(f"Синтез речи не удался: {detail or 'сервер не ответил текстом ошибки'}")
+
+
+def speech_sse(pcm: bytes, chunk_bytes: int = 9600) -> list[bytes]:
+    """События speech.audio для уже готового PCM16, в том виде, как их читает вкладка «Сказать»."""
+    if chunk_bytes <= 0 or chunk_bytes % 2:
+        raise ValueError("Кусок PCM должен быть положительным и чётным")
+    frames = []
+    step = chunk_bytes
+    for offset in range(0, len(pcm), step):
+        audio = base64.b64encode(pcm[offset:offset + step]).decode("ascii")
+        frames.append(f'data: {{"type":"speech.audio.delta","audio":"{audio}"}}\n\n'.encode("ascii"))
+    samples = len(pcm) // 2
+    frames.append(
+        f'data: {{"type":"speech.audio.done","samples":{samples},"stop":"complete"}}\n\n'.encode("ascii")
+    )
+    return frames
 
 
 def open_pcm(text: str, voice_id: str | None = None, instructions: str | None = None):

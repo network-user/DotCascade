@@ -16,13 +16,13 @@
 
 Анкета прогона: `app/bench/demo-card.json`, подарок «кукла Барби». Это не настоящий ребёнок. `persona/call.json` остаётся карточкой автора и не перезаписывается. Общий промпт `persona/system.txt` по-прежнему подставляет имя, факты и подарок. Он стал живее и говорит про девочку или мальчика так, как написано в анкете, а не зашивает Барби во все звонки.
 
-Голоса Silero на CPU, модель `models/silero_v5_5_ru.pt`, 24 кГц, PCM 16 бит. Дикторы: xenia, kseniya, baya, aidar, eugene. Детского диктора в этом наборе нет. xenia, kseniya и baya выше, aidar и eugene взрослые мужские. Так и подписывать. У kseniya синтез чуть выше по тону, на 12 процентов, скорость 102 процента, между предложениями пауза. Это не голос ребёнка.
+Голоса Silero v5.6 на CPU, пакет `models/silero_v5_6_ru.pt` (или уже скачанный `models/silero-v5_6_ru.pt`), 24 кГц, PCM 16 бит. Дикторы: xenia, kseniya, baya, aidar, eugene. Детского диктора в этом наборе нет. xenia, kseniya и baya выше, aidar и eugene взрослые мужские. Так и подписывать. У kseniya синтез чуть выше по тону, на 12 процентов, скорость 102 процента, между предложениями пауза. Это не голос ребёнка.
 
-WAV лежат в `out/bench/sources/<диктор>/01.wav` по `10.wav`, рядом текст реплики и `manifest.json`. В git не коммитятся. Пишет их `make_sources.py` из `app/bench/sources/lines.json`. На чистой машине нет `models/silero_v5_5_ru.pt` (gitignore). Без этого файла `make_sources.py` падает сразу и веса не скачивает.
+WAV лежат в `out/bench/sources/<диктор>/01.wav` по `10.wav`, рядом текст реплики и `manifest.json`. В git не коммитятся. Пишет их `make_sources.py` из `app/bench/sources/lines.json`. На чистой машине нет пакета Silero v5.6 (gitignore). Без этого файла `make_sources.py` падает сразу и веса не скачивает. `scripts/run.ps1` пакет скачивает.
 
 ## Одна команда
 
-Linux: `bash scripts/cpu-demo.sh`. Windows для проверки той же логики: `powershell -File scripts/cpu-demo.ps1`.
+Linux: `bash scripts/cpu-demo.sh`. Эта команда спрашивает Telegram и необязательный HF_TOKEN, собирает CPU-стек и качает веса профиля `cpu-i5`. Windows для проверки той же логики бенча без сборки: `powershell -File scripts/cpu-demo.ps1`.
 
 Команда не арендует сервер и не читает `persona/text-agent.token`. Одной команды для видеокарты нет: харнесс не поднимает инстансы LowCostGPU и денег не тратит. Telegram берётся, только когда заданы оба `TELEGRAM_BOT_TOKEN` и `TELEGRAM_CHAT_ID`. Если нет хотя бы одного, прогон всё равно идёт, а доска статуса записывает, что Telegram выключен. Деталь ровно: Нет TELEGRAM_BOT_TOKEN или TELEGRAM_CHAT_ID. Токен в журнал и в репозиторий не пишется.
 

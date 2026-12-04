@@ -378,3 +378,9 @@ holds steps these rules do not repeat.
   README's screenshots of the page, the tag and checking the release.
 - `speed-up`: making a model faster or smaller in memory, measuring the gain and checking the output.
 - `windows-check`: checking a change on a Windows machine with a Vulkan GPU.
+
+## README maintenance
+
+- Keep `README.md` and `README.ja.md` semantically aligned in the same documentation change.
+- For global changes to commands, modules, dependencies, architecture, features, or runtime, update both README files with `generate-readme` and update these instructions additively with `sync-project-rules`.
+- Cursor agents use [`.cursor/rules/dotcore-project.mdc`](.cursor/rules/dotcore-project.mdc), which points back to this file.

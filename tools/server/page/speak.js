@@ -72,6 +72,11 @@ export class SpeakPanel {
     const kept = this.#options?.values() ?? {};
     this.#options = new OptionForm(withServerDefaults(held), $('speak-options'), $('speak-more'));
     this.#options.restore(kept);
+    // Silero is not a voice of the loaded model. The catalog request finishes after the fields exist.
+    void this.#options.addSileroVoices().then(() => {
+      this.#options.restore(kept);
+      if (!kept.voice) this.#options.suggestVoice(scriptLanguage($('speak-text').value));
+    });
     this.#options.suggestVoice(scriptLanguage($('speak-text').value));
   }
 
@@ -129,12 +134,17 @@ export class SpeakPanel {
     $('speak-stop').hidden = false;
     $('speech-result').hidden = true;
     this.#status('Старт');
-    const model = this.#held.model.name;
+    const request = { input: text.value, ...this.#options.values() };
+    const silero = String(request.voice || '').startsWith('silero:');
+    const model = silero ? 'Silero v5' : this.#held.model.name;
     const started = performance.now();
     let firstAudio = 0;
     let done = null;
     try {
-      for await (const event of api.speak({ input: text.value, ...this.#options.values() }, this.#controller.signal)) {
+      const stream = silero
+        ? api.speakSilero({ input: request.input, voice: request.voice }, this.#controller.signal)
+        : api.speak(request, this.#controller.signal);
+      for await (const event of stream) {
         if (event.type === 'start') {
           await this.#player.begin(event.rate);
         } else if (event.type === 'audio') {
@@ -161,7 +171,7 @@ export class SpeakPanel {
     if (!firstAudio) return;
     const parts = [model, `до первого звука ${((firstAudio - started) / 1000).toFixed(2)} с`,
       `готово за ${((performance.now() - started) / 1000).toFixed(2)} с`];
-    if (done) parts.push(`зерно ${done.seed}`);
+    if (Number.isInteger(done?.seed)) parts.push(`зерно ${done.seed}`);
     if (done && STOPS[done.stop]) parts.push(STOPS[done.stop]);
     if (!done) parts.push('остановлено раньше конца');
     $('speech-meta').textContent = parts.join(' · ');

@@ -1,0 +1,28 @@
+---
+description: DotCascade build, checks, and documentation context. Read AGENTS.md for project rules.
+globs:
+  - "**/*"
+alwaysApply: true
+---
+
+# DotCascade project context
+
+The canonical instructions are in [AGENTS.md](../../AGENTS.md).
+
+## Project facts
+
+- The C++17 engine exposes the `speech` CLI and the `libspeech` C API.
+- `app/` contains a local Python voice-assistant UI.
+- `ggml` is a git submodule.
+- Keep `README.md` and `README.ja.md` semantically aligned.
+
+## Commands
+
+- Configure: `cmake -B build`
+- Build: `cmake --build build --config Release -j`
+- Model checks: `python3 checks/run.py <family> --devices cpu,gpu`
+
+## Documentation
+
+- Keep README content factual and concise. The architecture and model behavior come from code and `docs/`.
+- For global changes to commands, modules, dependencies, architecture, features, or runtime, update both README files with `generate-readme` and update `AGENTS.md` additively with `sync-project-rules`.

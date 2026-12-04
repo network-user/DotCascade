@@ -11,11 +11,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-from bench.catalog import load_catalog, runs_for
+from bench.archive_send import pack_results
+from bench.catalog import CPU_ARTICLE_RUNS, load_catalog, runs_for
+from bench.cpu_prepare import LOG_DIR, PrepareError, prepare
+from bench.measure import host_facts
 from bench.runner import BenchError, execute, list_turns, load_card
 from bench.status_board import StatusBoard
 from bench.telegram_progress import from_env, notify, redact, send_file
@@ -24,6 +28,7 @@ from bench.telegram_progress import from_env, notify, redact, send_file
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STATUS_PATH = REPO_ROOT / "out" / "bench" / "status.json"
 OUT_DIR = REPO_ROOT / "out" / "bench" / "cpu-i5"
+ARCHIVE_DIR = REPO_ROOT / "out" / "bench" / "archive"
 DEFAULT_CARD = REPO_ROOT / "app" / "bench" / "demo-card.json"
 DEFAULT_TURNS = REPO_ROOT / "out" / "bench" / "sources" / "kseniya"
 SOURCES_SCRIPT = REPO_ROOT / "app" / "bench" / "make_sources.py"
@@ -180,10 +185,16 @@ def _cell_detail(row: object, token: str) -> str:
     return redact(detail, token)
 
 
-def _send_one(path: Path, creds: tuple[str, str], board: StatusBoard, caption: str = "") -> None:
+def _send_one(
+    path: Path,
+    creds: tuple[str, str],
+    board: StatusBoard,
+    caption: str = "",
+    timeout: float = 60,
+) -> None:
     token, chat_id = creds
     try:
-        send_file(path, token, chat_id, caption)
+        send_file(path, token, chat_id, caption, timeout=timeout)
     except Exception as exc:
         board.update("telegram", "error", redact(f"{path.name}: {exc}", token))
 
@@ -240,6 +251,7 @@ def _run(turns_arg: Path | None, card_arg: Path | None) -> int:
         print(f"cpu-demo: {exc}", file=sys.stderr)
         return 2
     planned = len(runs_for(load_catalog(), PROFILE))
+    _write_host()
     board.update("run", "running", f"ячеек {planned}")
     creds = _telegram(board)
     if creds is not None:
@@ -249,12 +261,29 @@ def _run(turns_arg: Path | None, card_arg: Path | None) -> int:
     def on_cell(row: object) -> None:
         _report_cell(board, creds, sent, row)
 
+    stack = None
     try:
-        code = execute(PROFILE, turns, card, OUT_DIR, allow_missing=True, on_cell=on_cell)
+        if os.environ.get("BENCH_PREPARE") == "1":
+            stack = prepare(board)
+        code = execute(
+            PROFILE, turns, card, OUT_DIR,
+            allow_missing=True, on_cell=on_cell, run_ids=CPU_ARTICLE_RUNS,
+        )
+    except PrepareError as exc:
+        board.update("prepare", "error", str(exc))
+        print(f"cpu-demo: {exc}", file=sys.stderr)
+        if creds is not None:
+            _notify(f"Прогон cpu-i5 остановился до моделей: {exc}", creds, board)
+        return 2
     except BenchError as exc:
         board.update("run", "error", str(exc))
         print(f"cpu-demo: {exc}", file=sys.stderr)
         return 2
+    finally:
+        if stack is not None:
+            _write_servers(stack)
+            stack.close()
+        _publish()
     if code == 0:
         board.update("done", "ok")
     else:
@@ -264,7 +293,62 @@ def _run(turns_arg: Path | None, card_arg: Path | None) -> int:
         if summary.is_file():
             _send_one(summary, creds, board, "Сводка прогона")
         _notify(_finish_line(code), creds, board)
+    _publish()
+    if os.environ.get("BENCH_SEND_ARCHIVE") == "1":
+        _send_archive(creds, board)
     return code
+
+
+def _write_host() -> None:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (OUT_DIR / "host.json").write_text(
+        json.dumps(host_facts(), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _write_servers(stack: object) -> None:
+    snapshot = getattr(stack, "snapshot", None)
+    if snapshot is None:
+        return
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (OUT_DIR / "servers.json").write_text(
+        json.dumps(snapshot(), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _publish() -> None:
+    """Копирует доску и логи сборки в каталог результатов, чтобы они попали в архив."""
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    if STATUS_PATH.is_file():
+        shutil.copyfile(STATUS_PATH, OUT_DIR / "status.json")
+    if not LOG_DIR.is_dir():
+        return
+    dest = OUT_DIR / "server-logs"
+    dest.mkdir(parents=True, exist_ok=True)
+    for path in LOG_DIR.iterdir():
+        if path.is_file():
+            shutil.copyfile(path, dest / path.name)
+
+
+def _send_archive(creds: tuple[str, str] | None, board: StatusBoard) -> None:
+    """Пишет zip результатов. В Telegram уходит, только если бот задан."""
+    try:
+        parts = pack_results(OUT_DIR, ARCHIVE_DIR)
+    except Exception as exc:
+        board.update("archive", "error", str(exc))
+        print(f"cpu-demo: архив: {exc}", file=sys.stderr)
+        return
+    board.update("archive", "ok", f"частей {len(parts)}")
+    if creds is None:
+        return
+    total = len(parts)
+    for index, part in enumerate(parts, start=1):
+        caption = f"Архив {index}/{total}"
+        if total > 1:
+            caption += ". Склеить по порядку: cat cpu-i5-results.zip.* > cpu-i5-results.zip"
+        _send_one(part, creds, board, caption, timeout=300)
 
 
 if __name__ == "__main__":
