@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import contextvars
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -11,7 +14,9 @@ import threading
 import time
 import wave
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from dialogue import Dialogue
 from llm_client import _polish_spoken
@@ -25,7 +30,7 @@ from bench.commands import (
     qwen_argv,
     talk_argv,
 )
-from bench.measure import timing_lines, vmhwm_kb
+from bench.measure import model_phase_times, timing_lines, vmhwm_kb
 from bench.http_calls import (
     CallError,
     complete_chat,
@@ -33,11 +38,21 @@ from bench.http_calls import (
     open_session,
     post_turn,
 )
-from bench.report import Row, clip_text, exit_code, write_jsonl, write_summary
+from bench.report import Row, clip_text, exit_code
+from bench.journal import Journal, JournalError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SYSTEM_PATH = REPO_ROOT / "persona" / "system.txt"
 DEFAULT_SPEECH = Path(r"C:\Users\User\PycharmProjects\DotMoroz\tools\speech\speech.exe")
+_ACTIVE_ROW_SINK: contextvars.ContextVar[Callable[[Row], None] | None] = contextvars.ContextVar(
+    "bench_active_row_sink", default=None
+)
+_ACTIVE_TURN_METADATA: contextvars.ContextVar[dict[str, dict[str, Any]]] = contextvars.ContextVar(
+    "bench_active_turn_metadata", default={}
+)
+_ACTIVE_CONVERSATIONS: contextvars.ContextVar[dict[str, str]] = contextvars.ContextVar(
+    "bench_active_conversations", default={}
+)
 
 
 class BenchError(RuntimeError):
@@ -46,14 +61,28 @@ class BenchError(RuntimeError):
 
 def load_card(path: Path) -> dict:
     """Анкета звонка. Пустое имя, факты или подарок не подменяются."""
-    import json
-
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        resolved_path = Path(path).expanduser().resolve()
+    except (OSError, RuntimeError) as exc:
+        raise BenchError(f"Не удалось разрешить путь анкеты {path}: {exc}") from exc
+    rendered_path = str(resolved_path).replace("\\", "/").casefold()
+    if any(word in rendered_path for word in ("secret", "token", "credential", "password", "private")):
+        raise BenchError(f"Card path is excluded by the local file-safety rules: {path}")
+    if resolved_path.name.casefold().startswith(".env") or resolved_path.suffix.casefold() in {
+        ".pem", ".key", ".p12", ".pfx",
+    } or (resolved_path.name.casefold().startswith("service-account") and resolved_path.suffix.casefold() == ".json"):
+        raise BenchError(f"Card path is excluded by the local file-safety rules: {path}")
+    try:
+        data = json.loads(resolved_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise BenchError(f"Не удалось прочитать JSON-анкету {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise BenchError(f"Анкета не объект: {path}")
     for key in ("name", "facts", "gift"):
-        if not str(data.get(key) or "").strip():
+        value = data.get(key)
+        if not isinstance(value, str) or not value.strip():
             raise BenchError(f"В анкете нет поля {key}: {path}")
+        data[key] = value.strip()
     return data
 
 
@@ -88,9 +117,91 @@ def _interp_has(python: str, module: str) -> bool:
     return code == 0
 
 
-def _run_process(argv: list[str], timeout: float) -> tuple[int, str, str, float, int | None]:
-    """Запускает процесс и пока он жив читает пик VmHWM. На Windows пика нет."""
+def _read_log_tail(path: Path, limit_bytes: int = 8 * 1024 * 1024) -> str:
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - limit_bytes))
+            return handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _stop_child(proc: subprocess.Popen[bytes]) -> None:
+    """Ask a timed-out child to exit, then force it, and do not wait forever."""
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _run_process(
+    argv: list[str],
+    timeout: float,
+    *,
+    stdout_log: Path | None = None,
+    stderr_log: Path | None = None,
+    on_stdout_line: Callable[[str, int | None], None] | None = None,
+) -> tuple[int, str, str, float, int | None]:
+    """Run a child, persist its full logs while it runs, and sample peak RSS."""
     started = time.perf_counter()
+    if on_stdout_line is not None:
+        if stdout_log is None or stderr_log is None:
+            raise ValueError("Streaming child output requires both log paths")
+        return _run_process_stream(
+            argv, timeout, stdout_log, stderr_log, on_stdout_line, started,
+        )
+    if stdout_log is not None and stderr_log is not None:
+        stdout_log.parent.mkdir(parents=True, exist_ok=True)
+        stderr_log.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with stdout_log.open("wb") as stdout_handle, stderr_log.open("wb") as stderr_handle:
+                try:
+                    proc = subprocess.Popen(argv, stdout=stdout_handle, stderr=stderr_handle)
+                except OSError as exc:
+                    stderr_handle.write(str(exc).encode("utf-8", errors="replace"))
+                    return 127, "", str(exc), time.perf_counter() - started, None
+                peak = _watch_rss(proc)
+                try:
+                    proc.wait(timeout=timeout)
+                    code = proc.returncode or 0
+                except subprocess.TimeoutExpired:
+                    _stop_child(proc)
+                    timeout_note = f"Process timed out after {int(timeout)} seconds\n"
+                    stderr_handle.write(timeout_note.encode("utf-8"))
+                    code = 124
+                except KeyboardInterrupt:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=8)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                    peak.stop()
+                    raise
+                stdout_handle.flush()
+                stderr_handle.flush()
+                os.fsync(stdout_handle.fileno())
+                os.fsync(stderr_handle.fileno())
+                peak.stop()
+            seconds = time.perf_counter() - started
+            return code, _read_log_tail(stdout_log), _read_log_tail(stderr_log), seconds, peak.value
+        except OSError as exc:
+            return 127, "", str(exc), time.perf_counter() - started, None
+
     try:
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as exc:
@@ -98,18 +209,120 @@ def _run_process(argv: list[str], timeout: float) -> tuple[int, str, str, float,
     peak = _watch_rss(proc)
     try:
         stdout_b, stderr_b = proc.communicate(timeout=timeout)
+        code = proc.returncode or 0
     except subprocess.TimeoutExpired:
-        proc.kill()
-        stdout_b, stderr_b = proc.communicate()
+        _stop_child(proc)
+        try:
+            stdout_b, stderr_b = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            stdout_b, stderr_b = b"", b""
+        code = 124
+        timeout_note = f"Process timed out after {int(timeout)} seconds"
+        stderr_b = (stderr_b or b"") + (b"\n" if stderr_b else b"") + timeout_note.encode("utf-8")
+    except KeyboardInterrupt:
+        proc.terminate()
+        try:
+            proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
         peak.stop()
-        seconds = time.perf_counter() - started
-        stdout = (stdout_b or b"").decode("utf-8", errors="replace")
-        return 124, stdout, f"Процесс не уложился в {int(timeout)} с", seconds, peak.value
+        raise
     peak.stop()
     seconds = time.perf_counter() - started
     stdout = (stdout_b or b"").decode("utf-8", errors="replace")
     stderr = (stderr_b or b"").decode("utf-8", errors="replace")
-    return proc.returncode or 0, stdout, stderr, seconds, peak.value
+    return code, stdout, stderr, seconds, peak.value
+
+
+def _run_process_stream(
+    argv: list[str],
+    timeout: float,
+    stdout_log: Path,
+    stderr_log: Path,
+    on_stdout_line: Callable[[str, int | None], None],
+    started: float,
+) -> tuple[int, str, str, float, int | None]:
+    stdout_log.parent.mkdir(parents=True, exist_ok=True)
+    stderr_log.parent.mkdir(parents=True, exist_ok=True)
+    timed_out = threading.Event()
+    try:
+        with stdout_log.open("wb") as stdout_handle, stderr_log.open("wb") as stderr_handle:
+            try:
+                proc = subprocess.Popen(
+                    argv,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    bufsize=0,
+                )
+            except OSError as exc:
+                stderr_handle.write(str(exc).encode("utf-8", errors="replace"))
+                return 127, "", str(exc), time.perf_counter() - started, None
+
+            peak = _watch_rss(proc)
+
+            def kill_on_timeout() -> None:
+                if proc.poll() is not None:
+                    return
+                timed_out.set()
+                _stop_child(proc)
+
+            timer = threading.Timer(timeout, kill_on_timeout)
+            timer.daemon = True
+
+            def drain_stderr() -> None:
+                assert proc.stderr is not None
+                for raw_line in iter(proc.stderr.readline, b""):
+                    stderr_handle.write(raw_line)
+                    stderr_handle.flush()
+
+            stderr_thread = threading.Thread(target=drain_stderr, daemon=True)
+            timer.start()
+            stderr_thread.start()
+            try:
+                assert proc.stdout is not None
+                for raw_line in iter(proc.stdout.readline, b""):
+                    stdout_handle.write(raw_line)
+                    stdout_handle.flush()
+                    on_stdout_line(raw_line.decode("utf-8", errors="replace"), peak.value)
+                proc.wait()
+            except KeyboardInterrupt:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                raise
+            except Exception:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                raise
+            finally:
+                timer.cancel()
+                stderr_thread.join(timeout=8)
+                peak.stop()
+                if timed_out.is_set():
+                    stderr_handle.write(
+                        f"Process timed out after {int(timeout)} seconds\n".encode("utf-8")
+                    )
+                stdout_handle.flush()
+                stderr_handle.flush()
+                os.fsync(stdout_handle.fileno())
+                os.fsync(stderr_handle.fileno())
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                if proc.stderr is not None:
+                    proc.stderr.close()
+            code = 124 if timed_out.is_set() else (proc.returncode or 0)
+        seconds = time.perf_counter() - started
+        return code, _read_log_tail(stdout_log), _read_log_tail(stderr_log), seconds, peak.value
+    except OSError as exc:
+        return 127, "", str(exc), time.perf_counter() - started, None
 
 
 class _RssWatch:
@@ -162,56 +375,122 @@ def _watch_rss(proc: subprocess.Popen[bytes]) -> _RssWatch:
     return watch
 
 
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                digest.update(chunk)
+    except OSError:
+        return ""
+    return digest.hexdigest()
+
+
 def _row(profile: str, run_id: str, turn: str, status: str, **kwargs) -> Row:
+    input_file = kwargs.get("input_file")
+    input_path = kwargs.get("input_path") or (str(input_file) if input_file else "")
+    input_seconds = kwargs.get("input_seconds")
+    if input_seconds is None and input_file:
+        input_seconds = _wav_seconds(Path(input_file))
+    seconds = kwargs.get("seconds")
+    audio = kwargs.get("audio", "")
     return Row(
         profile=profile,
         run=run_id,
         turn=turn,
         status=status,
-        seconds=kwargs.get("seconds"),
+        seconds=seconds,
         user_text=kwargs.get("user_text", ""),
         answer_text=clip_text(kwargs.get("answer_text", "")),
-        audio=kwargs.get("audio", ""),
+        audio=audio,
         error=clip_text(kwargs.get("error", "")),
         note=kwargs.get("note", ""),
         rss_kb=kwargs.get("rss_kb"),
         timing=kwargs.get("timing", ""),
+        model_load_seconds=kwargs.get("model_load_seconds"),
+        inference_seconds=kwargs.get("inference_seconds"),
+        run_id=os.environ.get("BENCH_RUN_ID", ""),
+        started_utc=kwargs.get("started_utc", _utc_now()),
+        finished_utc=_utc_now(),
+        conversation_id=kwargs.get("conversation_id", ""),
+        reference_text=kwargs.get("reference_text", ""),
+        input_path=input_path,
+        input_sha256=kwargs.get("input_sha256") or (_sha256_file(Path(input_file)) if input_file else ""),
+        input_format=kwargs.get("input_format", ""),
+        input_codec=kwargs.get("input_codec", ""),
+        input_seconds=input_seconds,
+        source_seconds=kwargs.get("source_seconds"),
+        input_offset_start_s=kwargs.get("input_offset_start_s"),
+        input_offset_end_s=kwargs.get("input_offset_end_s"),
+        output_seconds=_wav_seconds(Path(audio)) if audio else None,
+        rtfx=(input_seconds / seconds) if input_seconds is not None and seconds and seconds > 0 else None,
+        exit_code=kwargs.get("exit_code"),
+        error_type=kwargs.get("error_type", ""),
+        stdout_log=kwargs.get("stdout_log", ""),
+        stderr_log=kwargs.get("stderr_log", ""),
     )
 
 
+def _emit(rows: list[Row], row: Row) -> None:
+    rows.append(row)
+    sink = _ACTIVE_ROW_SINK.get()
+    if sink is not None:
+        sink(row)
+
+
 def _cascade(profile: dict, run: dict, card: dict, turns: list[Path], out_dir: Path, name: str) -> list[Row]:
-    page = str(profile["page"])
+    page = os.environ.get("BENCH_PAGE_URL", "").strip() or str(profile["page"])
     timeout = float(profile.get("timeout_s") or 600)
-    note = "Каскад помнит реплики внутри одной сессии."
-    try:
-        session_id = open_session(page, card, run, timeout)
-    except CallError as exc:
-        return [_row(name, run["id"], "-", "error", error=str(exc), note=note)]
+    note = "Каскад хранит контекст в пределах одной беседы; отдельные беседы получают отдельные сессии."
     rows: list[Row] = []
     audio_dir = out_dir / "audio" / run["id"]
+    conversation_ids = _ACTIVE_CONVERSATIONS.get()
+    grouped: dict[str, list[Path]] = {}
     for wav in turns:
-        started = time.perf_counter()
+        conversation_id = conversation_ids.get(str(wav.resolve()), "conversation-001")
+        grouped.setdefault(conversation_id, []).append(wav)
+
+    for conversation_id, conversation_turns in grouped.items():
         try:
-            payload = post_turn(page, session_id, wav, timeout)
-            audio_url = str(payload.get("audio_url") or "")
-            dest = audio_dir / f"{wav.stem}.wav"
-            if audio_url:
-                download(page.rstrip("/") + audio_url, dest, timeout)
-            rows.append(_row(
-                name, run["id"], wav.name, "ok",
-                seconds=time.perf_counter() - started,
-                user_text=str(payload.get("user_text") or ""),
-                answer_text=str(payload.get("answer_text") or ""),
-                audio=str(dest) if audio_url else "",
-                note=note,
-            ))
+            session_id = open_session(page, card, run, timeout)
         except CallError as exc:
-            rows.append(_row(
-                name, run["id"], wav.name, "error",
-                seconds=time.perf_counter() - started,
-                error=str(exc),
-                note=note,
-            ))
+            for wav in conversation_turns:
+                _emit(rows, _row(
+                    name, run["id"], wav.name, "error",
+                    error=str(exc), note=note, input_file=wav,
+                    conversation_id=conversation_id, error_type="SessionError",
+                ))
+            continue
+        for wav in conversation_turns:
+            started = time.perf_counter()
+            started_utc = _utc_now()
+            try:
+                payload = post_turn(page, session_id, wav, timeout)
+                audio_url = str(payload.get("audio_url") or "")
+                dest = audio_dir / f"{wav.stem}.wav"
+                if audio_url:
+                    download(page.rstrip("/") + audio_url, dest, timeout)
+                _emit(rows, _row(
+                    name, run["id"], wav.name, "ok",
+                    seconds=time.perf_counter() - started,
+                    user_text=str(payload.get("user_text") or ""),
+                    answer_text=str(payload.get("answer_text") or ""),
+                    audio=str(dest) if audio_url else "",
+                    note=note, input_file=wav,
+                    conversation_id=conversation_id, started_utc=started_utc,
+                ))
+            except CallError as exc:
+                _emit(rows, _row(
+                    name, run["id"], wav.name, "error",
+                    seconds=time.perf_counter() - started,
+                    error=str(exc), note=note, input_file=wav,
+                    conversation_id=conversation_id, started_utc=started_utc,
+                    error_type="RequestError",
+                ))
     return rows
 
 
@@ -226,27 +505,41 @@ def _command_rows(
     missing: str | None,
 ) -> list[Row]:
     if missing:
-        return [_row(profile_name, run["id"], "-", "unavailable", error=missing, note=note)]
+        return [
+            _row(
+                profile_name, run["id"], wav.name, "unavailable",
+                error=missing, note=note, input_file=wav,
+            )
+            for wav in turns
+        ]
     rows: list[Row] = []
     audio_dir = out_dir / "audio" / run["id"]
     audio_dir.mkdir(parents=True, exist_ok=True)
     for wav in turns:
         out_wav = audio_dir / f"{wav.stem}.wav"
-        code, stdout, stderr, seconds, rss_kb = _run_process(argv_for(wav, out_wav), timeout)
-        _write_log(out_wav.with_name(wav.stem + ".stdout.txt"), stdout)
-        _write_log(out_wav.with_name(wav.stem + ".stderr.txt"), stderr)
+        stdout_path = out_wav.with_name(wav.stem + ".stdout.txt")
+        stderr_path = out_wav.with_name(wav.stem + ".stderr.txt")
+        started_utc = _utc_now()
+        code, stdout, stderr, seconds, rss_kb = _run_process(
+            argv_for(wav, out_wav), timeout,
+            stdout_log=stdout_path, stderr_log=stderr_path,
+        )
         spoken = stdout.strip()
+        text_output = out_wav.with_suffix(".txt")
+        if run["kind"] == "qwen3-omni-cpu" and text_output.is_file():
+            spoken = text_output.read_text(encoding="utf-8", errors="replace").strip()
         sidecar = out_wav.with_suffix(".json")
         if not spoken and sidecar.is_file():
             spoken = sidecar.read_text(encoding="utf-8", errors="replace")
         source = wav.with_suffix(".txt")
         source_text = source.read_text(encoding="utf-8").strip() if source.is_file() else ""
         timing = timing_lines(stderr)
+        model_load_seconds, inference_seconds = model_phase_times(stderr)
         heard = _wav_seconds(out_wav)
         if heard is not None:
             timing = (timing + " | " if timing else "") + f"wav {heard:.2f} s"
         if code == 0 and out_wav.is_file() and out_wav.stat().st_size > 0:
-            rows.append(_row(
+            _emit(rows, _row(
                 profile_name, run["id"], wav.name, "ok",
                 seconds=seconds,
                 user_text=source_text,
@@ -255,9 +548,16 @@ def _command_rows(
                 note=note,
                 rss_kb=rss_kb,
                 timing=timing,
+                model_load_seconds=model_load_seconds,
+                inference_seconds=inference_seconds,
+                input_file=wav,
+                started_utc=started_utc,
+                exit_code=code,
+                stdout_log=str(stdout_path),
+                stderr_log=str(stderr_path),
             ))
         else:
-            rows.append(_row(
+            _emit(rows, _row(
                 profile_name, run["id"], wav.name, "error",
                 seconds=seconds,
                 user_text=source_text,
@@ -266,6 +566,14 @@ def _command_rows(
                 note=note,
                 rss_kb=rss_kb,
                 timing=timing,
+                model_load_seconds=model_load_seconds,
+                inference_seconds=inference_seconds,
+                input_file=wav,
+                started_utc=started_utc,
+                exit_code=code,
+                error_type="TimeoutError" if code == 124 else "ProcessError",
+                stdout_log=str(stdout_path),
+                stderr_log=str(stderr_path),
             ))
     return rows
 
@@ -287,54 +595,217 @@ def _remote_text(profile_name: str, run: dict, card: dict, turns: list[Path]) ->
     timeout = 120.0
     rows: list[Row] = []
     for wav in turns:
+        metadata = _ACTIVE_TURN_METADATA.get().get(wav.name, {})
         sidecar = wav.with_suffix(".txt")
-        if not sidecar.is_file():
-            rows.append(_row(
-                profile_name, run["id"], wav.name, "unavailable",
-                error=f"Рядом нет текста реплики: {sidecar.name}",
-                note=note,
-            ))
-            continue
-        user_text = sidecar.read_text(encoding="utf-8").strip()
+        user_text = str(metadata.get("reference_text") or "")
+        if not user_text and sidecar.is_file():
+            user_text = sidecar.read_text(encoding="utf-8").strip()
         if not user_text:
-            rows.append(_row(
-                profile_name, run["id"], wav.name, "error",
-                error=f"Пустой текст реплики: {sidecar.name}",
-                note=note,
+            _emit(rows, _row(
+                profile_name, run["id"], wav.name, "unavailable",
+                error=f"Нет эталонного текста для реплики {wav.name}",
+                note=note, input_file=wav,
             ))
             continue
         dialogue.add_user(user_text)
         started = time.perf_counter()
+        started_utc = _utc_now()
         try:
             raw = complete_chat(base, model, dialogue.messages(), key, timeout)
             spoken = _polish_spoken(raw, dialogue.messages())
             if not spoken:
                 raise CallError("После правил устного ответа текст пустой")
             dialogue.add_assistant(spoken)
-            rows.append(_row(
+            _emit(rows, _row(
                 profile_name, run["id"], wav.name, "ok",
                 seconds=time.perf_counter() - started,
                 user_text=user_text,
                 answer_text=spoken,
-                note=note,
+                note=note, input_file=wav, started_utc=started_utc,
             ))
         except CallError as exc:
             dialogue.pop_last()
-            rows.append(_row(
+            _emit(rows, _row(
                 profile_name, run["id"], wav.name, "error",
                 seconds=time.perf_counter() - started,
                 user_text=user_text,
                 error=str(exc),
-                note=note,
+                note=note, input_file=wav, started_utc=started_utc,
+                error_type="RequestError",
             ))
     return rows
+
+
+def _number(value: object) -> float | None:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 0 else None
+
+
+def _qwen3_omni_batch(
+    profile_name: str,
+    run: dict,
+    turns: list[Path],
+    out_dir: Path,
+    card_path: Path,
+    model_dir: Path,
+    timeout_per_turn: float,
+) -> list[Row]:
+    """Load Qwen3-Omni once, then stream one independent result row per input."""
+    batch_dir = out_dir / "qwen3-omni-cpu"
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    audio_dir = out_dir / "audio" / run["id"]
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = batch_dir / "turns.json"
+    results_path = batch_dir / "adapter-results.jsonl"
+    stdout_path = batch_dir / "adapter.stdout.jsonl"
+    stderr_path = batch_dir / "adapter.stderr.txt"
+    batch_started_utc = _utc_now()
+    jobs = [
+        {
+            "input": str(wav.resolve()),
+            "output": str((audio_dir / f"{wav.stem}.wav").resolve()),
+            "text_output": str((audio_dir / f"{wav.stem}.txt").resolve()),
+        }
+        for wav in turns
+    ]
+    manifest_path.write_text(
+        json.dumps(jobs, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    argv = [
+        python_bin("BENCH_PYTHON_QWEN3_OMNI"),
+        str(Path(__file__).resolve().parent / "adapters" / "qwen3_omni_cpu.py"),
+        "--manifest", str(manifest_path),
+        "--persona-json", str(card_path),
+        "--model-dir", str(model_dir),
+        "--results-jsonl", str(results_path),
+    ]
+    timeout = float(run.get("timeout_startup_s") or 7200) + len(turns) * timeout_per_turn
+    rows: list[Row] = []
+    processed: set[int] = set()
+    note = "CPU model loads once per batch; each WAV is an independent dialogue."
+
+    def accept_record(line: str, rss_kb: int | None) -> None:
+        try:
+            result = json.loads(line)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(result, dict):
+            return
+        try:
+            index = int(result.get("batch_index"))
+        except (TypeError, ValueError):
+            return
+        if index < 1 or index > len(turns) or index in processed:
+            return
+        processed.add(index)
+        wav = turns[index - 1]
+        output = Path(jobs[index - 1]["output"])
+        status = str(result.get("status") or "error")
+        if status == "ok" and (not output.is_file() or output.stat().st_size <= 44):
+            status = "error"
+            result["error"] = "Adapter reported success but output WAV is missing or empty"
+        inference_seconds = _number(result.get("inference_seconds"))
+        load_seconds = _number(result.get("load_seconds")) if index == 1 else 0.0
+        error = str(result.get("error") or "")
+        timing = (
+            f"batch {result.get('batch_index')}/{result.get('batch_size')} "
+            f"id={result.get('batch_id')} "
+            f"load={result.get('load_seconds')} s "
+            f"inference={result.get('inference_seconds')} s"
+        )
+        _emit(rows, _row(
+            profile_name, run["id"], wav.name, status,
+            seconds=inference_seconds,
+            model_load_seconds=load_seconds,
+            inference_seconds=inference_seconds,
+            answer_text=str(result.get("text") or ""),
+            audio=str(output) if status == "ok" else "",
+            error=error,
+            error_type="InferenceError" if status != "ok" else "",
+            note=note,
+            timing=timing,
+            rss_kb=rss_kb,
+            input_file=wav,
+            exit_code=0 if status == "ok" else 1,
+            stdout_log=str(stdout_path),
+            stderr_log=str(stderr_path),
+        ))
+
+    process_code, _, _, batch_seconds, final_rss_kb = _run_process(
+        argv,
+        timeout,
+        stdout_log=stdout_path,
+        stderr_log=stderr_path,
+        on_stdout_line=accept_record,
+    )
+    if results_path.is_file():
+        try:
+            for line in results_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    accept_record(line, final_rss_kb)
+        except (OSError, UnicodeError):
+            pass
+    for index, wav in enumerate(turns, start=1):
+        if index in processed:
+            continue
+        _emit(rows, _row(
+            profile_name, run["id"], wav.name, "error",
+            input_file=wav,
+            error=(
+                f"Qwen3-Omni adapter exited with code {process_code} before turn {index}; "
+                f"inspect {stderr_path}"
+            ),
+            error_type="TimeoutError" if process_code == 124 else "AdapterProcessError",
+            note=note,
+            timing=f"batch wall {batch_seconds:.2f} s",
+            stderr_log=str(stderr_path),
+            stdout_log=str(stdout_path),
+        ))
+    metrics_path = batch_dir / "batch-metrics.json"
+    metrics_path.write_text(
+        json.dumps(
+            {
+                "run": run["id"],
+                "started_utc": batch_started_utc,
+                "finished_utc": _utc_now(),
+                "batch_seconds": batch_seconds,
+                "peak_process_rss_kb": final_rss_kb,
+                "process_exit_code": process_code,
+                "turn_count": len(turns),
+                "row_statuses": [row.status for row in rows],
+                "adapter_results": str(results_path),
+                "stdout_log": str(stdout_path),
+                "stderr_log": str(stderr_path),
+            },
+            ensure_ascii=False,
+            indent=2,
+            allow_nan=False,
+        ) + "\n",
+        encoding="utf-8",
+    )
+    return rows
+
+
+def _preflight_skip(profile_name: str, run: dict, turns: list[Path], reason: str, note: str) -> list[Row]:
+    """Ресурсы или лицензия не пускают модель. Это не дырка установки."""
+    return [
+        _row(
+            profile_name, run["id"], wav.name, "skipped",
+            error=reason, note=note, input_file=wav, error_type="ResourcePreflight",
+        )
+        for wav in turns
+    ]
 
 
 def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: list[Path], out_dir: Path) -> list[Row]:
     """Одна технология на все реплики. Чужой вид не подменяется каскадом."""
     kind = run["kind"]
     device = str(profile.get("speech_device") or "cpu")
-    timeout = float(profile.get("timeout_s") or 600)
+    timeout = float(run.get("timeout_s") or profile.get("timeout_s") or 600)
     if kind == "cascade":
         return _cascade(profile, run, card, turns, out_dir, profile_name)
     if kind == "remote-text":
@@ -360,6 +831,9 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
         )
     if kind == "personaplex":
         note = "PersonaPlex говорит по-английски. Русский промпт проверяет модель, а не обещает русский ответ. Весь WAV считается речью ребёнка."
+        skip = os.environ.get("BENCH_PERSONAPLEX_SKIP_REASON", "").strip()
+        if skip:
+            return _preflight_skip(profile_name, run, turns, skip, note)
         python = python_bin("BENCH_PYTHON_PERSONAPLEX")
         missing = None if _interp_has(python, "moshi.offline") else "Нет модуля moshi.offline. Это пакет NVIDIA PersonaPlex, не сервер Kyutai."
         return _command_rows(
@@ -369,6 +843,9 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
         )
     if kind == "moshi":
         note = "Kyutai Moshi говорит по-английски. README описывает живой сервер; файл гоняет moshi.run_inference с batch-size 1."
+        skip = os.environ.get("BENCH_MOSHI_SKIP_REASON", "").strip()
+        if skip:
+            return _preflight_skip(profile_name, run, turns, skip, note)
         python = python_bin("BENCH_PYTHON_MOSHI")
         missing = None if _interp_has(python, "moshi.run_inference") else "Нет модуля moshi.run_inference. Пакет Kyutai и PersonaPlex оба называются moshi, их не ставят в одно окружение."
         return _command_rows(
@@ -378,14 +855,62 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
         )
     if kind == "qwen-omni":
         note = "Qwen2.5-Omni-3B. 7B BF16 в README занимает больше 31 ГБ и на 24 ГБ не ставится. Другая квантизация сама не подставляется."
+        skip = os.environ.get("BENCH_QWEN25_OMNI_SKIP_REASON", "").strip()
+        if skip:
+            return _preflight_skip(profile_name, run, turns, skip, note)
         return _command_rows(
             profile_name, run, turns, out_dir,
             lambda wav, out: qwen_argv(wav, out, card),
             timeout, note, None,
         )
+    if kind == "qwen3-omni-cpu":
+        skip_reason = os.environ.get("BENCH_QWEN3_OMNI_SKIP_REASON", "").strip()
+        note = (
+            "Qwen3-Omni is loaded once per batch; every WAV is an independent dialogue. "
+            "The CPU run starts only after resource preflight."
+        )
+        if skip_reason:
+            return [
+                _row(
+                    profile_name, run["id"], wav.name, "skipped",
+                    error=skip_reason, note=note, input_file=wav,
+                    error_type="ResourcePreflight",
+                )
+                for wav in turns
+            ]
+        model_dir = Path(os.environ.get("BENCH_QWEN3_OMNI_MODEL_DIR", "").strip())
+        card_path = Path(os.environ.get("BENCH_CARD_PATH", "").strip())
+        python = python_bin("BENCH_PYTHON_QWEN3_OMNI")
+        missing: str | None = None
+        if not model_dir.is_dir():
+            missing = f"Нет локальных весов Qwen3-Omni: {model_dir}"
+        elif not card_path.is_file():
+            missing = "Не задан путь к JSON-анкете BENCH_CARD_PATH"
+        elif not _interp_has(python, "transformers") or not _interp_has(python, "qwen_omni_utils"):
+            missing = f"В окружении {python} нет зависимостей Qwen3-Omni"
+        if missing:
+            return [
+                _row(
+                    profile_name, run["id"], wav.name, "unavailable",
+                    error=missing, note=note, input_file=wav,
+                )
+                for wav in turns
+            ]
+        return _qwen3_omni_batch(
+            profile_name,
+            run,
+            turns,
+            out_dir,
+            card_path,
+            model_dir,
+            float(run.get("timeout_per_turn_s") or timeout),
+        )
     if kind == "freeze":
+        note = "Freeze-Omni отвечает на один WAV. Официальный скрипт вызывает CUDA. Русский в README не заявлен."
+        skip = os.environ.get("BENCH_FREEZE_SKIP_REASON", "").strip()
+        if skip:
+            return _preflight_skip(profile_name, run, turns, skip, note)
         root = Path(os.environ.get("BENCH_FREEZE_ROOT", "").strip() or "")
-        note = "Freeze-Omni отвечает на один WAV. Русский в README не заявлен."
         if not root.is_dir():
             return [_row(
                 profile_name, run["id"], "-", "unavailable",
@@ -395,11 +920,19 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
         script = root / "bin" / "inference.py"
         if not script.is_file():
             return [_row(profile_name, run["id"], "-", "error", error=f"В клоне нет {script}", note=note)]
-        return _command_rows(
-            profile_name, run, turns, out_dir,
-            lambda wav, out: freeze_argv(root, wav, out),
-            timeout, note, None,
-        )
+        previous_path = os.environ.get("PYTHONPATH")
+        os.environ["PYTHONPATH"] = str(root) if not previous_path else str(root) + os.pathsep + previous_path
+        try:
+            return _command_rows(
+                profile_name, run, turns, out_dir,
+                lambda wav, out: freeze_argv(root, wav, out),
+                timeout, note, None,
+            )
+        finally:
+            if previous_path is None:
+                os.environ.pop("PYTHONPATH", None)
+            else:
+                os.environ["PYTHONPATH"] = previous_path
     return [_row(profile_name, run["id"], "-", "error", error=f"Вид {kind} не подключен")]
 
 
@@ -412,29 +945,157 @@ def execute(
     on_cell: Callable[[Row], None] | None = None,
     *,
     run_ids: tuple[str, ...] | None = None,
+    prepared_inputs: Any | None = None,
+    prepare_models: bool = False,
 ) -> int:
-    """Пишет results.jsonl и summary.md. Код выхода 1, если ячейка сломалась.
+    """Пишет каждую завершённую реплику в JSONL и обновляет таблицы.
 
     run_ids задаёт порядок статьи. Id, которого нет в профиле, пропускается.
     Прогон профиля, не названный в run_ids, идёт после названных.
+    prepare_models качает speech-to-speech перед ячейкой и после неё помечает веса съёмными.
     """
     catalog = load_catalog()
     selected = order_runs(runs_for(catalog, profile_name), run_ids)
     profile = catalog["profiles"][profile_name]
     card = load_card(card_path)
-    turns = list_turns(turns_dir)
+    if prepared_inputs is None:
+        turns = list_turns(turns_dir)
+        metadata_by_name: dict[str, dict[str, Any]] = {}
+        conversations: dict[str, str] = {}
+    else:
+        turns = [Path(turn.output_path) for turn in prepared_inputs.turns]
+        metadata_by_name = {
+            path.name: {
+                "conversation_id": turn.conversation_id,
+                "turn_id": turn.turn_id,
+                "source_path": str(turn.source_path),
+                "reference_text": turn.reference_text or "",
+                "source_reference_text": turn.source_reference_text or "",
+                "source_sha256": turn.source_sha256,
+                "source_size_bytes": turn.source_size_bytes,
+                "original_format": turn.original_format,
+                "original_codec": turn.original_codec,
+                "original_sample_rate_hz": turn.original_sample_rate_hz,
+                "original_channels": turn.original_channels,
+                "original_channel_layout": turn.original_channel_layout,
+                "original_bits_per_sample": turn.original_bits_per_sample,
+                "original_duration_s": turn.original_duration_s,
+                "duration_s": turn.duration_s,
+                "normalized_path": str(turn.normalized_path),
+                "normalized_sha256": turn.normalized_sha256,
+                "offset_start_s": turn.offset_start_s,
+                "offset_end_s": turn.offset_end_s,
+                "segment_index": turn.segment_index,
+            }
+            for turn in prepared_inputs.turns
+            for path in (Path(turn.output_path),)
+        }
+        conversations = {
+            str(Path(turn.output_path).resolve()): turn.conversation_id
+            for turn in prepared_inputs.turns
+        }
+        if not turns:
+            raise BenchError("После подготовки входа не осталось аудио-реплик")
     out_dir.mkdir(parents=True, exist_ok=True)
-    rows: list[Row] = []
-    journal = out_dir / "results.jsonl"
-    for run in selected:
-        produced = run_cell(profile_name, profile, run, card, turns, out_dir)
-        rows.extend(produced)
-        write_jsonl(journal, rows)
-        write_summary(out_dir / "summary.md", rows)
+    journal = Journal(out_dir)
+    previous_rows = journal.load_existing()
+    current_rows: list[Row] = []
+    recorded: set[int] = set()
+    execution_id = os.environ.get("BENCH_RUN_ID", "")
+
+    def persist(row: Row) -> None:
+        identity = id(row)
+        if identity in recorded:
+            return
+        recorded.add(identity)
+        meta = metadata_by_name.get(Path(row.turn).name)
+        if meta is not None:
+            row.conversation_id = str(meta["conversation_id"])
+            row.turn = str(meta["turn_id"])
+            row.reference_text = str(meta["reference_text"])
+            row.source_reference_text = str(meta["source_reference_text"])
+            row.input_path = str(meta["source_path"])
+            row.input_sha256 = str(meta["source_sha256"])
+            row.input_size_bytes = int(meta["source_size_bytes"])
+            row.input_format = str(meta["original_format"])
+            row.input_codec = str(meta["original_codec"])
+            row.input_sample_rate_hz = int(meta["original_sample_rate_hz"])
+            row.input_channels = int(meta["original_channels"])
+            row.input_channel_layout = str(meta["original_channel_layout"])
+            row.input_bits_per_sample = meta["original_bits_per_sample"]
+            row.normalized_path = str(meta["normalized_path"])
+            row.normalized_sha256 = str(meta["normalized_sha256"])
+            row.input_seconds = float(meta["duration_s"])
+            row.source_seconds = float(meta["original_duration_s"])
+            row.input_offset_start_s = float(meta["offset_start_s"])
+            row.input_offset_end_s = float(meta["offset_end_s"])
+            row.segment_index = meta["segment_index"]
+            if not row.user_text and row.reference_text:
+                row.user_text = row.reference_text
+        row.run_id = row.run_id or execution_id
+        if row.output_seconds is None and row.audio:
+            output_path = Path(row.audio)
+            row.output_seconds = _wav_seconds(output_path)
+            if output_path.is_file():
+                row.output_sha256 = _sha256_file(output_path)
+                try:
+                    row.output_size_bytes = output_path.stat().st_size
+                except OSError:
+                    row.output_size_bytes = None
+        if row.rtfx is None and row.input_seconds is not None and row.seconds and row.seconds > 0:
+            row.rtfx = row.input_seconds / row.seconds
+        journal.append(row)
+        journal.finalize()
+        current_rows.append(row)
         if on_cell is not None:
-            for row in produced:
+            try:
                 on_cell(row)
-    return exit_code(rows, allow_missing)
+            except Exception as exc:
+                with (out_dir / "callback-errors.log").open("a", encoding="utf-8") as handle:
+                    handle.write(f"{_utc_now()} {type(exc).__name__}: {exc}\n")
+
+    row_token = _ACTIVE_ROW_SINK.set(persist)
+    metadata_token = _ACTIVE_TURN_METADATA.set(metadata_by_name)
+    conversation_token = _ACTIVE_CONVERSATIONS.set(conversations)
+    previous_card_path = os.environ.get("BENCH_CARD_PATH")
+    os.environ["BENCH_CARD_PATH"] = str(card_path.resolve())
+    if prepare_models:
+        from bench.disk_reclaim import mark_finished, reset
+        from bench.s2s_prepare import ensure_run
+
+        reset()
+    try:
+        for run in selected:
+            try:
+                try:
+                    if prepare_models:
+                        ensure_run(run)
+                    produced = run_cell(profile_name, profile, run, card, turns, out_dir)
+                except JournalError:
+                    raise
+                except Exception as exc:
+                    produced = [_row(
+                        profile_name, run["id"], "-", "error",
+                        error=f"{type(exc).__name__}: {exc}",
+                        error_type=type(exc).__name__,
+                        note="Необработанная ошибка изолирована в этой ячейке.",
+                    )]
+                for row in produced:
+                    persist(row)
+            finally:
+                if prepare_models:
+                    mark_finished(str(run.get("id") or ""))
+        journal.finalize()
+    finally:
+        _ACTIVE_ROW_SINK.reset(row_token)
+        _ACTIVE_TURN_METADATA.reset(metadata_token)
+        _ACTIVE_CONVERSATIONS.reset(conversation_token)
+        if previous_card_path is None:
+            os.environ.pop("BENCH_CARD_PATH", None)
+        else:
+            os.environ["BENCH_CARD_PATH"] = previous_card_path
+    all_rows = previous_rows + current_rows
+    return exit_code(all_rows, allow_missing)
 
 
 def describe(profile_name: str | None = None) -> str:

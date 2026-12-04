@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -29,12 +30,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Нет зависимости Qwen2.5-Omni: {exc}", file=sys.stderr)
         return 127
 
-    model = Qwen2_5OmniForConditionalGeneration.from_pretrained(
-        args.model,
-        torch_dtype=torch.bfloat16,
-        device_map="auto",
-    )
-    processor = Qwen2_5OmniProcessor.from_pretrained(args.model)
+    local = Path(args.model).is_dir()
+    if torch.cuda.is_available():
+        model = Qwen2_5OmniForConditionalGeneration.from_pretrained(
+            args.model,
+            torch_dtype=torch.bfloat16,
+            device_map="auto",
+            local_files_only=local,
+        )
+    else:
+        # bf16 and device_map="auto" assume a GPU. A CPU-only host loads fp32 with SDPA.
+        model = Qwen2_5OmniForConditionalGeneration.from_pretrained(
+            args.model,
+            dtype=torch.float32,
+            device_map="cpu",
+            attn_implementation="sdpa",
+            local_files_only=local,
+        )
+    processor = Qwen2_5OmniProcessor.from_pretrained(args.model, local_files_only=local)
     conversation = [
         {"role": "system", "content": [{"type": "text", "text": args.system}]},
         {"role": "user", "content": [{"type": "audio", "audio": args.src}]},

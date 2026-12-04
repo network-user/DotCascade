@@ -9,18 +9,23 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
+from bench.audio_inputs import AudioInputError, PreparedInputs, SUPPORTED_EXTENSIONS, prepare_inputs
 from bench.archive_send import pack_results
 from bench.catalog import CPU_ARTICLE_RUNS, load_catalog, runs_for
-from bench.cpu_prepare import LOG_DIR, PrepareError, prepare
+from bench import cpu_prepare
+from bench.cpu_prepare import PrepareError
 from bench.measure import host_facts
-from bench.runner import BenchError, execute, list_turns, load_card
+from bench.runner import BenchError, execute, load_card
 from bench.status_board import StatusBoard
 from bench.telegram_progress import from_env, notify, redact, send_file
 
@@ -29,6 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 STATUS_PATH = REPO_ROOT / "out" / "bench" / "status.json"
 OUT_DIR = REPO_ROOT / "out" / "bench" / "cpu-i5"
 ARCHIVE_DIR = REPO_ROOT / "out" / "bench" / "archive"
+RUNS_DIR = Path(os.environ.get("BENCH_RUNS_DIR") or (REPO_ROOT / "out" / "bench" / "runs"))
 DEFAULT_CARD = REPO_ROOT / "app" / "bench" / "demo-card.json"
 DEFAULT_TURNS = REPO_ROOT / "out" / "bench" / "sources" / "kseniya"
 SOURCES_SCRIPT = REPO_ROOT / "app" / "bench" / "make_sources.py"
@@ -41,12 +47,17 @@ def main(argv: list[str] | None = None) -> int:
     """run без аргументов гоняет cpu-i5. status печатает журнал, ничего не запуская."""
     parser = argparse.ArgumentParser(description="Демо-прогон cpu-i5 на CPU")
     parser.add_argument("command", nargs="?", default="run", choices=("run", "status"))
-    parser.add_argument("--turns", type=Path, default=None, help="каталог WAV-реплик")
+    parser.add_argument("--turns", type=Path, default=None, help="аудиофайл или каталог реплик")
+    parser.add_argument("--manifest", type=Path, default=None, help="JSON-манифест нескольких бесед и файлов")
+    parser.add_argument("--vad-split", action="store_true", help="нарезать один длинный файл по Silero VAD")
+    parser.add_argument("--no-vad", action="store_true", help="не нарезать одиночный аудиофайл")
     parser.add_argument("--card", type=Path, default=None, help="анкета звонка")
     args = parser.parse_args(argv)
     if args.command == "status":
         return _print_status()
-    return _run(args.turns, args.card)
+    if args.vad_split and args.no_vad:
+        parser.error("--vad-split and --no-vad cannot be used together")
+    return _run(args.turns, args.card, args.manifest, args.vad_split, args.no_vad)
 
 
 def _print_status() -> int:
@@ -70,36 +81,86 @@ def _turns_dir(arg: Path | None) -> Path:
     return DEFAULT_TURNS
 
 
-def _has_turns(directory: Path) -> bool:
+def _has_supported_audio(directory: Path) -> bool:
     try:
-        list_turns(directory)
-    except BenchError:
+        return any(
+            path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS
+            for path in directory.iterdir()
+        )
+    except OSError:
         return False
-    return True
 
 
-def _prepare_turns(turns: Path) -> str | None:
-    """None, если WAV уже лежат. Иначе текст, почему прогон моделей не начат."""
-    if _has_turns(turns):
+def _sensitive_path(path: Path) -> bool:
+    try:
+        path = path.expanduser().resolve()
+    except (OSError, RuntimeError):
+        return True
+    rendered = str(path).replace("\\", "/").casefold()
+    if any(word in rendered for word in ("secret", "token", "credential", "password", "private")):
+        return True
+    name = path.name.casefold()
+    return (
+        name.startswith(".env")
+        or path.suffix.casefold() in {".pem", ".key", ".p12", ".pfx"}
+        or (name.startswith("service-account") and path.suffix.casefold() == ".json")
+    )
+
+
+def _prepare_turns(source: Path, *, generate_default: bool) -> str | None:
+    """Generate synthetic defaults only when the caller did not choose an input."""
+    if source.is_file():
+        if source.name.lower() == "manifest.json" or source.suffix.lower() in SUPPORTED_EXTENSIONS:
+            return None
+        return f"Неподдерживаемый тип входного файла: {source.suffix}"
+    if source.is_dir() and ((source / "manifest.json").is_file() or _has_supported_audio(source)):
         return None
-    if not turns.is_dir():
-        if not SOURCES_SCRIPT.is_file():
-            return f"Нет скрипта реплик: {SOURCES_SCRIPT}"
-        try:
-            completed = subprocess.run(
-                [sys.executable, str(SOURCES_SCRIPT)],
-                cwd=str(REPO_ROOT),
-                check=False,
-            )
-        except OSError as exc:
-            return f"Не запустился make_sources.py: {exc}"
-        if completed.returncode != 0:
-            return f"make_sources.py завершился с кодом {completed.returncode}"
-    if _has_turns(turns):
+    if not generate_default:
+        if not source.exists():
+            return f"Не найден аудиовход: {source}"
+        return f"В {source} нет поддерживаемых аудиофайлов"
+    if not SOURCES_SCRIPT.is_file():
+        return f"Нет скрипта генерации реплик: {SOURCES_SCRIPT}"
+    try:
+        completed = subprocess.run(
+            [sys.executable, str(SOURCES_SCRIPT)],
+            cwd=str(REPO_ROOT),
+            check=False,
+        )
+    except OSError as exc:
+        return f"Не запустился make_sources.py: {exc}"
+    if completed.returncode != 0:
+        return f"make_sources.py завершился с кодом {completed.returncode}"
+    if source.is_dir() and _has_supported_audio(source):
         return None
-    if not turns.is_dir():
-        return f"Нет каталога реплик: {turns}"
-    return f"В каталоге нет WAV-реплик: {turns}"
+    return f"Генератор не создал аудио в {source}"
+
+
+def _input_problem(source: Path, manifest: Path | None, *, generate_default: bool) -> str | None:
+    if _sensitive_path(source) or (manifest is not None and _sensitive_path(manifest)):
+        return "Audio or manifest path is excluded by the local file-safety rules"
+    if manifest is not None and not manifest.is_file():
+        return f"Не найден входной manifest: {manifest}"
+    if generate_default:
+        return None
+    if source.is_file():
+        if source.name.lower() == "manifest.json" or source.suffix.lower() in SUPPORTED_EXTENSIONS:
+            return None
+        return f"Неподдерживаемый тип входного файла: {source.suffix}"
+    if source.is_dir():
+        if manifest is not None or (source / "manifest.json").is_file() or _has_supported_audio(source):
+            return None
+        return f"В {source} нет поддерживаемых аудиофайлов"
+    return f"Не найден аудиовход: {source}"
+
+
+def _audio_tools_problem() -> str | None:
+    for name, env_name in (("ffmpeg", "BENCH_FFMPEG"), ("ffprobe", "BENCH_FFPROBE")):
+        requested = os.environ.get(env_name, "").strip()
+        found = shutil.which(requested) if requested else shutil.which(name)
+        if found is None and (not requested or not Path(requested).is_file()):
+            return f"Не найден {name}; установи ffmpeg и ffprobe до запуска CPU-прогона"
+    return None
 
 
 def _telegram(board: StatusBoard) -> tuple[str, str] | None:
@@ -235,75 +296,209 @@ def _report_cell(board: StatusBoard, creds: tuple[str, str] | None, sent: set[Pa
         board.update("telegram", "error", redact(str(exc), token))
 
 
-def _run(turns_arg: Path | None, card_arg: Path | None) -> int:
+def _run(
+    turns_arg: Path | None,
+    card_arg: Path | None,
+    manifest_arg: Path | None = None,
+    vad_split_arg: bool = False,
+    no_vad: bool = False,
+) -> int:
+    global OUT_DIR, ARCHIVE_DIR
+    if _sensitive_path(RUNS_DIR):
+        print("cpu-demo: results path is excluded by the local file-safety rules", file=sys.stderr)
+        return 2
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+    OUT_DIR = RUNS_DIR / run_id
+    ARCHIVE_DIR = REPO_ROOT / "out" / "bench" / "archive" / run_id
+    OUT_DIR.mkdir(parents=True, exist_ok=False)
+    os.environ["BENCH_RUN_ID"] = run_id
+
     board = StatusBoard(STATUS_PATH)
-    turns = _turns_dir(turns_arg)
+    begin = getattr(board, "begin", None)
+    if begin is None:
+        board.update("run", "running", f"run_id={run_id}")
+    else:
+        begin(f"run_id={run_id}")
     card = card_arg if card_arg is not None else DEFAULT_CARD
-    problem = _prepare_turns(turns)
-    if problem is not None:
-        board.update("sources", "error", problem)
-        print(f"cpu-demo: {problem}", file=sys.stderr)
-        return 2
-    try:
-        load_card(card)
-    except BenchError as exc:
-        board.update("card", "error", str(exc))
-        print(f"cpu-demo: {exc}", file=sys.stderr)
-        return 2
-    planned = len(runs_for(load_catalog(), PROFILE))
-    _write_host()
-    board.update("run", "running", f"ячеек {planned}")
+    manifest = manifest_arg.expanduser().resolve() if manifest_arg is not None else None
+    environment_turns = os.environ.get("BENCH_TURNS", "").strip()
+    explicit_input = turns_arg is not None or bool(environment_turns) or manifest is not None
+    turns = manifest.parent if manifest is not None and turns_arg is None and not environment_turns else _turns_dir(turns_arg)
+    generate_default = not explicit_input
+    planned = len(CPU_ARTICLE_RUNS)
+    _write_host(run_id)
+    board.update("run", "running", f"profile={PROFILE}; ячеек={planned}")
     creds = _telegram(board)
     if creds is not None:
-        _notify("Прогон cpu-i5 начался", creds, board)
-    sent: set[Path] = set()
-
-    def on_cell(row: object) -> None:
-        _report_cell(board, creds, sent, row)
+        _notify(f"Прогон {PROFILE} начался. run_id={run_id}", creds, board)
 
     stack = None
-    try:
-        if os.environ.get("BENCH_PREPARE") == "1":
-            stack = prepare(board)
-        code = execute(
-            PROFILE, turns, card, OUT_DIR,
-            allow_missing=True, on_cell=on_cell, run_ids=CPU_ARTICLE_RUNS,
-        )
-    except PrepareError as exc:
-        board.update("prepare", "error", str(exc))
-        print(f"cpu-demo: {exc}", file=sys.stderr)
-        if creds is not None:
-            _notify(f"Прогон cpu-i5 остановился до моделей: {exc}", creds, board)
-        return 2
-    except BenchError as exc:
-        board.update("run", "error", str(exc))
-        print(f"cpu-demo: {exc}", file=sys.stderr)
-        return 2
-    finally:
-        if stack is not None:
-            _write_servers(stack)
-            stack.close()
-        _publish()
-    if code == 0:
-        board.update("done", "ok")
+    prepared: PreparedInputs | None = None
+    started_utc = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    code = 2
+    failure = ""
+    problem = _input_problem(turns, manifest, generate_default=generate_default)
+    if problem is None:
+        problem = _audio_tools_problem()
+    if problem is None:
+        try:
+            load_card(card)
+        except BenchError as exc:
+            problem = str(exc)
+            board.update("card", "error", problem)
+    if problem is not None:
+        failure = problem
+        board.update("sources", "error", problem)
+        print(f"cpu-demo: {problem}", file=sys.stderr)
     else:
-        board.update("done", "error", f"код {code}")
+        sent: set[Path] = set()
+
+        def on_cell(row: object) -> None:
+            _report_cell(board, creds, sent, row)
+
+        try:
+            if os.environ.get("BENCH_PREPARE") == "1":
+                stack = cpu_prepare.prepare(board, log_dir=OUT_DIR / "server-logs")
+            problem = _prepare_turns(turns, generate_default=generate_default)
+            if problem is not None:
+                raise AudioInputError(problem)
+            auto_vad = turns.is_file() and turns.name.lower() != "manifest.json" and not no_vad
+            prepared = prepare_inputs(
+                turns,
+                OUT_DIR / "inputs",
+                manifest_path=manifest,
+                ffmpeg_bin=os.environ.get("BENCH_FFMPEG") or None,
+                ffprobe_bin=os.environ.get("BENCH_FFPROBE") or None,
+                vad_split=bool(not no_vad and (vad_split_arg or auto_vad)),
+                speech_bin=os.environ.get("BENCH_SPEECH") or None,
+                vad_model=os.environ.get("BENCH_VAD_MODEL") or None,
+            )
+            board.update(
+                "audio-input",
+                "ok",
+                f"turns={len(prepared.turns)}; manifest={prepared.manifest_path}",
+            )
+            _write_run_metadata(
+                run_id, started_utc, turns, card, manifest, prepared, state="running",
+            )
+            code = execute(
+                PROFILE, prepared.staging_dir, card, OUT_DIR,
+                allow_missing=False, on_cell=on_cell, run_ids=CPU_ARTICLE_RUNS,
+                prepared_inputs=prepared,
+                prepare_models=os.environ.get("BENCH_PREPARE") == "1",
+            )
+        except PrepareError as exc:
+            failure = str(exc)
+            board.update("prepare", "error", failure)
+            print(f"cpu-demo: {exc}", file=sys.stderr)
+        except (AudioInputError, BenchError) as exc:
+            failure = str(exc)
+            board.update("run", "error", failure)
+            print(f"cpu-demo: {exc}", file=sys.stderr)
+        except KeyboardInterrupt:
+            code = 130
+            failure = "Interrupted by user"
+            board.update("run", "interrupted", failure)
+            print("cpu-demo: interrupted; completed rows remain in the journal", file=sys.stderr)
+        except Exception as exc:
+            failure = f"{type(exc).__name__}: {exc}"
+            board.update("run", "error", failure)
+            print(f"cpu-demo: {failure}", file=sys.stderr)
+        finally:
+            if stack is not None:
+                _write_servers(stack)
+                try:
+                    stack.close()
+                except Exception as exc:
+                    board.update("shutdown", "error", f"{type(exc).__name__}: {exc}")
+
+    _write_run_metadata(
+        run_id, started_utc, turns, card, manifest, prepared,
+        state="ok" if code == 0 and not failure else "error",
+        exit_code=code, failure=failure,
+    )
+    board.update("done", "ok" if code == 0 and not failure else "error", failure or f"код {code}")
+    _publish()
     if creds is not None:
         summary = OUT_DIR / "summary.md"
         if summary.is_file():
             _send_one(summary, creds, board, "Сводка прогона")
         _notify(_finish_line(code), creds, board)
-    _publish()
     if os.environ.get("BENCH_SEND_ARCHIVE") == "1":
         _send_archive(creds, board)
-    return code
+    _publish()
+    if code == 130:
+        return 130
+    return code if not failure else 2
 
 
-def _write_host() -> None:
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / "host.json").write_text(
-        json.dumps(host_facts(), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
+def _write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    with temporary.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+
+
+def _write_host(run_id: str) -> None:
+    facts = host_facts()
+    facts["run_id"] = run_id
+    _write_text(OUT_DIR / "host.json", json.dumps(facts, ensure_ascii=False, indent=2) + "\n")
+
+
+def _write_run_metadata(
+    run_id: str,
+    started_utc: str,
+    turns: Path,
+    card: Path,
+    manifest: Path | None,
+    prepared: PreparedInputs | None,
+    *,
+    state: str,
+    exit_code: int | None = None,
+    failure: str = "",
+) -> None:
+    selected = [
+        run for run in runs_for(load_catalog(), PROFILE)
+        if run["id"] in CPU_ARTICLE_RUNS
+    ]
+    try:
+        revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=10, check=False,
+        )
+        git_revision = revision.stdout.strip() if revision.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        git_revision = ""
+    if _sensitive_path(card):
+        card_hash = ""
+    else:
+        try:
+            card_hash = hashlib.sha256(card.read_bytes()).hexdigest()
+        except OSError:
+            card_hash = ""
+    document = {
+        "run_id": run_id,
+        "profile": PROFILE,
+        "started_utc": started_utc,
+        "finished_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "state": state,
+        "exit_code": exit_code,
+        "failure": failure,
+        "git_revision": git_revision,
+        "audio_source": str(turns.resolve()),
+        "input_manifest": str(manifest) if manifest else None,
+        "prepared_manifest": str(prepared.manifest_path) if prepared else None,
+        "vad_enabled": prepared.vad_enabled if prepared else None,
+        "card_path": str(card.resolve()),
+        "card_sha256": card_hash,
+        "runs": selected,
+    }
+    _write_text(
+        OUT_DIR / "run.json",
+        json.dumps(document, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
     )
 
 
@@ -311,10 +506,13 @@ def _write_servers(stack: object) -> None:
     snapshot = getattr(stack, "snapshot", None)
     if snapshot is None:
         return
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / "servers.json").write_text(
-        json.dumps(snapshot(), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
+    _write_text(
+        OUT_DIR / "servers.json",
+        json.dumps(
+            {"endpoints": getattr(stack, "endpoints", {}), "processes": snapshot()},
+            ensure_ascii=False,
+            indent=2,
+        ) + "\n",
     )
 
 
@@ -323,11 +521,14 @@ def _publish() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     if STATUS_PATH.is_file():
         shutil.copyfile(STATUS_PATH, OUT_DIR / "status.json")
-    if not LOG_DIR.is_dir():
+    log_dir = cpu_prepare.LOG_DIR
+    if not log_dir.is_dir():
         return
     dest = OUT_DIR / "server-logs"
+    if log_dir.resolve() == dest.resolve():
+        return
     dest.mkdir(parents=True, exist_ok=True)
-    for path in LOG_DIR.iterdir():
+    for path in log_dir.iterdir():
         if path.is_file():
             shutil.copyfile(path, dest / path.name)
 

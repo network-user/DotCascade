@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 import threading
 import unittest
@@ -17,7 +18,7 @@ from bench.commands import moshi_argv, personaplex_argv, talk_argv
 from bench.http_calls import complete_chat, encode_multipart
 from bench.lowcostgpu import SUGGESTED_GPU, plan_text
 from bench.report import Row, exit_code
-from bench.runner import BenchError, execute, list_turns, run_cell
+from bench.runner import BenchError, _run_process, execute, list_turns, run_cell
 
 
 def _wav(path: Path) -> None:
@@ -39,7 +40,10 @@ class CatalogTests(unittest.TestCase):
         remote = [run["kind"] for run in runs_for(catalog, "gpu-serverless")]
         self.assertEqual(set(cpu), set(CPU_ARTICLE_RUNS))
         self.assertIn("personaplex", cpu)
-        self.assertNotIn("moshi-file", cpu)
+        self.assertIn("moshi-file", cpu)
+        self.assertIn("qwen25-omni-3b", cpu)
+        self.assertIn("freeze-omni", cpu)
+        self.assertIn("qwen3-omni-cpu", cpu)
         self.assertNotIn("haru-q5", cpu)
         self.assertIn("moshi-file", gpu)
         self.assertIn("haru-q5", gpu)
@@ -50,6 +54,7 @@ class CatalogTests(unittest.TestCase):
         ordered = [run["id"] for run in order_runs(runs_for(catalog, "cpu-i5"), CPU_ARTICLE_RUNS)]
         self.assertEqual(ordered, list(CPU_ARTICLE_RUNS))
         self.assertLess(ordered.index("haru-q8"), ordered.index("cascade-gigaam-rnnt-qwen4b-silero"))
+        self.assertLess(ordered.index("freeze-omni"), ordered.index("cascade-gigaam-rnnt-qwen4b-silero"))
 
     def test_commands_keep_one_utterance_and_the_child(self) -> None:
         card = {"name": "Миша", "facts": "Любит динозавров.", "gift": "конструктор"}
@@ -70,6 +75,24 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("--cpu-offload", cpu_plex)
         self.assertNotIn("--cpu-offload", gpu_plex)
         self.assertIn("--input-wav", cpu_plex)
+        self.assertNotIn("--moshi-weight", moshi)
+
+    def test_personaplex_skip_does_not_fail_the_article(self) -> None:
+        catalog = load_catalog()
+        run = next(item for item in catalog["runs"] if item["id"] == "personaplex")
+        profile = catalog["profiles"]["cpu-i5"]
+        card = {"name": "Миша", "facts": "Любит динозавров.", "gift": "конструктор"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wav = root / "01.wav"
+            _wav(wav)
+            os.environ["BENCH_PERSONAPLEX_SKIP_REASON"] = "нет токена"
+            try:
+                rows = run_cell("cpu-i5", profile, run, card, [wav], root / "out")
+            finally:
+                os.environ.pop("BENCH_PERSONAPLEX_SKIP_REASON", None)
+        self.assertEqual([row.status for row in rows], ["skipped"])
+        self.assertEqual(exit_code(rows, False), 0)
 
     def test_gpu_plan_does_not_carry_a_key(self) -> None:
         text = plan_text()
@@ -171,6 +194,23 @@ class WireTests(unittest.TestCase):
                     False,
                 )
 
+    def test_streamed_timeout_keeps_stderr_and_exit_124(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stdout_log = root / "stdout.txt"
+            stderr_log = root / "stderr.txt"
+            code, _stdout, stderr, seconds, _rss = _run_process(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                0.6,
+                stdout_log=stdout_log,
+                stderr_log=stderr_log,
+                on_stdout_line=lambda _line, _peak: None,
+            )
+            self.assertEqual(code, 124)
+            self.assertIn("timed out", stderr)
+            self.assertIn("timed out", stderr_log.read_text(encoding="utf-8"))
+            self.assertLess(seconds, 15)
+
     def test_manual_cell_is_a_note(self) -> None:
         catalog = load_catalog()
         run = next(item for item in catalog["runs"] if item["id"] == "glm4-voice")
@@ -183,6 +223,8 @@ class WireTests(unittest.TestCase):
         missing = [Row("p", "r", "-", "unavailable", None, "", "", "", "нет", "")]
         self.assertEqual(exit_code(missing, False), 1)
         self.assertEqual(exit_code(missing, True), 0)
+        skipped = [Row("p", "r", "01.wav", "skipped", None, "", "", "", "мало памяти", "")]
+        self.assertEqual(exit_code(skipped, False), 0)
 
 
 if __name__ == "__main__":

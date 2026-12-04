@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-BASE_URL = "http://127.0.0.1:8091"
+BASE_URL = os.environ.get("DOTCASCADE_SPEECH_BASE", "http://127.0.0.1:8091")
 TIMEOUT_SECONDS = 300
 
 DEFAULT_VOICE = "uncle_fu"

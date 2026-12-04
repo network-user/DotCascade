@@ -98,10 +98,11 @@ class SileroProsodyTests(unittest.TestCase):
         self.assertIn("Барби", card["gift"])
         texts = [row["text"] for row in lines]
         self.assertGreaterEqual(len(texts), 8)
-        joined = " ".join(texts)
-        self.assertIn("Маша", joined)
-        self.assertIn("Барби", joined)
-        self.assertIn("Ляля", joined)
+        joined = " ".join(texts).casefold()
+        self.assertIn("маша", joined)
+        self.assertIn("барби", joined)
+        self.assertIn("кукла", joined)
+        self.assertNotIn("ляля", joined)
 
 
 if __name__ == "__main__":

@@ -91,6 +91,20 @@ def personaplex_argv(wav: Path, out_wav: Path, out_text: Path, card: dict, devic
     voice = os.environ.get("BENCH_PERSONAPLEX_VOICE", "").strip()
     if voice:
         argv.extend(["--voice-prompt", voice])
+    voice_dir = os.environ.get("BENCH_PERSONAPLEX_VOICE_DIR", "").strip()
+    if voice_dir:
+        argv.extend(["--voice-prompt-dir", voice_dir])
+    weights = os.environ.get("BENCH_PERSONAPLEX_DIR", "").strip()
+    if weights:
+        root = Path(weights)
+        argv.extend([
+            "--moshi-weight",
+            str(root / "model.safetensors"),
+            "--mimi-weight",
+            str(root / "tokenizer-e351c8d8-checkpoint125.safetensors"),
+            "--tokenizer",
+            str(root / "tokenizer_spm_32k_3.model"),
+        ])
     return argv
 
 
@@ -100,7 +114,7 @@ def moshi_argv(wav: Path, out_wav: Path, device: str) -> list[str]:
     Пакет по умолчанию размножает вход на batch 8. Для одной реплики это и лишняя
     память, и восемь копий ответа, поэтому размер батча зафиксирован единицей.
     """
-    return [
+    argv = [
         python_bin("BENCH_PYTHON_MOSHI"),
         "-m",
         "moshi.run_inference",
@@ -108,11 +122,20 @@ def moshi_argv(wav: Path, out_wav: Path, device: str) -> list[str]:
         device,
         "--batch-size",
         "1",
-        "--hf-repo",
-        "kyutai/moshiko-pytorch-bf16",
-        str(wav),
-        str(out_wav),
     ]
+    weight = os.environ.get("BENCH_MOSHI_WEIGHT", "").strip()
+    mimi = os.environ.get("BENCH_MIMI_WEIGHT", "").strip()
+    tokenizer = os.environ.get("BENCH_MOSHI_TOKENIZER", "").strip()
+    if weight and mimi and tokenizer:
+        argv.extend([
+            "--moshi-weight", weight,
+            "--mimi-weight", mimi,
+            "--tokenizer", tokenizer,
+        ])
+    else:
+        argv.extend(["--hf-repo", "kyutai/moshiko-pytorch-bf16"])
+    argv.extend([str(wav), str(out_wav)])
+    return argv
 
 
 def qwen_argv(wav: Path, out_wav: Path, card: dict) -> list[str]:
@@ -136,11 +159,23 @@ def qwen_argv(wav: Path, out_wav: Path, card: dict) -> list[str]:
 
 def freeze_argv(root: Path, wav: Path, out_wav: Path) -> list[str]:
     """Официальный bin/inference.py. Другого входа у этого репозитория скрипт не ищет."""
+    model = os.environ.get("BENCH_FREEZE_MODEL", "").strip() or str(root / "checkpoints")
+    llm = os.environ.get("BENCH_FREEZE_LLM", "").strip() or str(root / "Qwen2-7B-Instruct")
     return [
         python_bin("BENCH_PYTHON_FREEZE"),
         str(root / "bin" / "inference.py"),
+        "--model_path",
+        model,
+        "--llm_path",
+        llm,
         "--input_wav",
         str(wav),
         "--output_wav",
         str(out_wav),
+        "--top_p",
+        "0.8",
+        "--top_k",
+        "20",
+        "--temperature",
+        "0.8",
     ]

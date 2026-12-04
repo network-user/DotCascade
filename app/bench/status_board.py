@@ -30,6 +30,11 @@ class StatusBoard:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
 
+    def begin(self, detail: str = "") -> dict:
+        """Start a new run without carrying stale events from the previous status file."""
+        self._write(_idle())
+        return self.update("run", "running", detail)
+
     def update(self, stage: str, state: str, detail: str = "") -> dict:
         """Добавляет событие и атомарно переписывает файл. Возвращает весь документ."""
         document = self._read()
@@ -76,6 +81,8 @@ class StatusBoard:
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
         except Exception:
             tmp.unlink(missing_ok=True)
             raise
