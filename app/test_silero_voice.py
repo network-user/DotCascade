@@ -101,7 +101,8 @@ class SileroProsodyTests(unittest.TestCase):
         joined = " ".join(texts)
         self.assertIn("Маша", joined)
         self.assertIn("Барби", joined)
-        self.assertIn("Ляля", joined)
+        self.assertIn("Кукла", joined)
+        self.assertNotIn("Ляля", joined)
 
 
 if __name__ == "__main__":
