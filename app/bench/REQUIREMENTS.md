@@ -2,7 +2,7 @@
 
 ## Input recordings
 
-The prepared synthetic recordings are in `out/bench/sources/kseniya/01.wav` through `10.wav`. Their reference text is beside each WAV as a `.txt` file. The source phrases live in `app/bench/sources/lines.json`, and `app/bench/make_sources.py` creates the recordings. They are adult Silero voices with pitch adjustment, not child recordings.
+The prepared synthetic recordings are in `out/bench/sources/kseniya/01.wav` through `10.wav`. Their reference text is beside each WAV as a `.txt` file. The source phrases live in `app/bench/sources/lines.json`, and `app/bench/make_sources.py` creates the recordings. They are adult Silero voices with pitch adjustment, not child recordings. The ten turns are one call: Masha checks that Ded Moroz is real, asks for the Barbie on the card, and then leaves the card with questions about his beard, the reindeer, Snegurochka and a present for her mother. The article run uses this one voice so the models are compared on the same child.
 
 The default card is `app/bench/demo-card.json`. `persona/call.json` is not used or overwritten by the CPU article run.
 
