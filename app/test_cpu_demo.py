@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
+import sys
 import tempfile
 import unittest
 import wave
@@ -12,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import bench.cpu_demo as cpu_demo
+from bench.catalog import CPU_ARTICLE_RUNS
 from bench.report import Row
 
 
@@ -22,6 +26,80 @@ def _wav(path: Path) -> None:
         handle.setsampwidth(2)
         handle.setframerate(16000)
         handle.writeframes(b"\x00\x00" * 160)
+
+
+_FFPROBE = """import json
+import sys
+import wave
+from pathlib import Path
+
+path = Path(sys.argv[-1])
+with wave.open(str(path), "rb") as src:
+    rate = src.getframerate()
+    channels = src.getnchannels()
+    frames = src.getnframes()
+duration = frames / float(rate)
+print(json.dumps({
+    "streams": [{
+        "codec_name": "pcm_s16le",
+        "sample_rate": str(rate),
+        "channels": channels,
+        "channel_layout": "mono" if channels == 1 else "stereo",
+        "bits_per_sample": 16,
+        "duration": f"{duration:.6f}",
+    }],
+    "format": {"format_name": "wav", "duration": f"{duration:.6f}"},
+}))
+"""
+
+_FFMPEG = """import sys
+import wave
+from pathlib import Path
+
+args = sys.argv[1:]
+source = None
+for index, arg in enumerate(args):
+    if arg == "-i" and index + 1 < len(args):
+        source = Path(args[index + 1])
+output = Path(args[-1])
+with wave.open(str(source), "rb") as src:
+    duration = src.getnframes() / float(src.getframerate())
+count = max(1, int(round(duration * 24000)))
+output.parent.mkdir(parents=True, exist_ok=True)
+with wave.open(str(output), "wb") as dst:
+    dst.setnchannels(1)
+    dst.setsampwidth(2)
+    dst.setframerate(24000)
+    dst.writeframes(b"\\x00\\x00" * count)
+"""
+
+
+def _launcher(directory: Path, name: str, script: Path) -> Path:
+    python = sys.executable
+    if os.name == "nt":
+        path = directory / f"{name}.cmd"
+        path.write_text(f'@echo off\r\n"{python}" "{script}" %*\r\n', encoding="ascii")
+        return path
+    path = directory / name
+    path.write_text(f'#!/bin/sh\nexec "{python}" "{script}" "$@"\n', encoding="ascii")
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return path
+
+
+def _audio_env(directory: Path) -> dict[str, str]:
+    """Подставные ffmpeg и ffprobe: тест проверяет подготовку входа без системного FFmpeg."""
+    directory.mkdir(parents=True, exist_ok=True)
+    probe = directory / "ffprobe_tool.py"
+    ffmpeg = directory / "ffmpeg_tool.py"
+    probe.write_text(_FFPROBE, encoding="ascii")
+    ffmpeg.write_text(_FFMPEG, encoding="ascii")
+    return {
+        "BENCH_FFMPEG": str(_launcher(directory, "ffmpeg", ffmpeg)),
+        "BENCH_FFPROBE": str(_launcher(directory, "ffprobe", probe)),
+        "BENCH_PREPARE": "",
+        "BENCH_SEND_ARCHIVE": "",
+        "BENCH_TURNS": "",
+    }
 
 
 def _scenario(root: Path) -> tuple[Path, Path]:
@@ -57,6 +135,7 @@ class CpuDemoTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             turns, card = _scenario(root)
+            runs = root / "runs"
             during: dict[str, object] = {}
 
             def fake_execute(*args, **kwargs):
@@ -76,10 +155,12 @@ class CpuDemoTests(unittest.TestCase):
                 return 0
 
             with patch.object(cpu_demo, "StatusBoard", _Board), \
+                    patch.object(cpu_demo, "RUNS_DIR", runs), \
                     patch.object(cpu_demo, "from_env", return_value=None) as from_env, \
                     patch.object(cpu_demo, "notify") as notify, \
                     patch.object(cpu_demo, "send_file") as send_file, \
-                    patch.object(cpu_demo, "execute", side_effect=fake_execute):
+                    patch.object(cpu_demo, "execute", side_effect=fake_execute), \
+                    patch.dict(os.environ, _audio_env(root / "tools")):
                 code = cpu_demo.main(["run", "--turns", str(turns), "--card", str(card)])
 
         self.assertEqual(code, 0)
@@ -88,11 +169,19 @@ class CpuDemoTests(unittest.TestCase):
         saved_kwargs = during["kwargs"]
         assert isinstance(saved_args, tuple)
         assert isinstance(saved_kwargs, dict)
+        prepared = saved_kwargs.get("prepared_inputs")
         self.assertEqual(saved_args[0], "cpu-i5")
-        self.assertEqual(saved_args[1], turns)
         self.assertEqual(saved_args[2], card)
         self.assertEqual(saved_args[3], cpu_demo.OUT_DIR)
-        self.assertEqual(saved_kwargs.get("allow_missing"), True)
+        self.assertEqual(saved_args[3].parent, runs)
+        self.assertNotEqual(saved_args[1], turns)
+        self.assertEqual(saved_kwargs.get("allow_missing"), False)
+        self.assertEqual(saved_kwargs.get("run_ids"), CPU_ARTICLE_RUNS)
+        assert prepared is not None
+        self.assertEqual(len(prepared.turns), 1)
+        self.assertEqual(prepared.turns[0].source_path.resolve(), (turns / "01.wav").resolve())
+        self.assertEqual(prepared.manifest_path.name, "manifest.json")
+        self.assertFalse(prepared.vad_enabled)
         self.assertIsNotNone(saved_kwargs.get("on_cell"))
         seen_during = during["updates"]
         assert isinstance(seen_during, list)
@@ -116,13 +205,14 @@ class CpuDemoTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             turns, card = _scenario(root)
-            out = root / "demo-out"
-            _wav(out / "audio" / "legacy" / "old.wav")
+            runs = root / "runs"
             during: dict[str, object] = {}
 
             def fake_execute(*args, **kwargs):
                 during["args"] = args
                 during["kwargs"] = kwargs
+                out = cpu_demo.OUT_DIR
+                _wav(out / "audio" / "legacy" / "old.wav")
                 reply = out / "audio" / "haru-q4" / "reply.wav"
                 _wav(reply)
                 kwargs["on_cell"]({
@@ -154,12 +244,13 @@ class CpuDemoTests(unittest.TestCase):
                 )
                 return 1
 
-            with patch.object(cpu_demo, "OUT_DIR", out), \
+            with patch.object(cpu_demo, "RUNS_DIR", runs), \
                     patch.object(cpu_demo, "StatusBoard", _Board), \
                     patch.object(cpu_demo, "from_env", return_value=("test-token", "1")), \
                     patch.object(cpu_demo, "notify") as notify, \
                     patch.object(cpu_demo, "send_file") as send_file, \
-                    patch.object(cpu_demo, "execute", side_effect=fake_execute):
+                    patch.object(cpu_demo, "execute", side_effect=fake_execute), \
+                    patch.dict(os.environ, _audio_env(root / "tools")):
                 code = cpu_demo.main(["run", "--turns", str(turns), "--card", str(card)])
 
         self.assertEqual(code, 1)
@@ -168,13 +259,15 @@ class CpuDemoTests(unittest.TestCase):
         assert isinstance(saved_args, tuple)
         assert isinstance(saved_kwargs, dict)
         self.assertEqual(saved_args[0], "cpu-i5")
-        self.assertEqual(saved_args[3], out)
-        self.assertEqual(saved_kwargs.get("allow_missing"), True)
+        self.assertEqual(saved_args[3], cpu_demo.OUT_DIR)
+        self.assertEqual(saved_args[3].parent, runs)
+        self.assertEqual(saved_kwargs.get("allow_missing"), False)
         self.assertIsNotNone(saved_kwargs.get("on_cell"))
+        texts = [call.args[0] for call in notify.call_args_list]
+        self.assertTrue(texts[0].startswith("Прогон cpu-i5 начался"))
         self.assertEqual(
-            [call.args[0] for call in notify.call_args_list],
+            texts[1:],
             [
-                "Прогон cpu-i5 начался",
                 "Ячейка haru-q4/01.wav: ok",
                 "Ячейка haru-q4/02.wav: error",
                 "Прогон cpu-i5 завершился с кодом 1: error 1, ok 1",
@@ -193,11 +286,10 @@ class CpuDemoTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             turns, card = _scenario(root)
-            out = root / "demo-out"
-            _wav(out / "audio" / "legacy" / "old.wav")
+            runs = root / "runs"
 
             def fake_execute(*args, **kwargs):
-                reply = out / "audio" / "haru-q4" / "reply.wav"
+                reply = cpu_demo.OUT_DIR / "audio" / "haru-q4" / "reply.wav"
                 _wav(reply)
                 kwargs["on_cell"]({
                     "run": "haru-q4",
@@ -220,17 +312,18 @@ class CpuDemoTests(unittest.TestCase):
             def send_side(path: Path, got: str, chat_id: str, caption: str = "") -> None:
                 raise RuntimeError(f"upload {got} {path.name}")
 
-            with patch.object(cpu_demo, "OUT_DIR", out), \
+            with patch.object(cpu_demo, "RUNS_DIR", runs), \
                     patch.object(cpu_demo, "StatusBoard", _Board), \
                     patch.object(cpu_demo, "from_env", return_value=(token, "1")), \
                     patch.object(cpu_demo, "notify", side_effect=notify_side) as notify, \
                     patch.object(cpu_demo, "send_file", side_effect=send_side) as send_file, \
-                    patch.object(cpu_demo, "execute", side_effect=fake_execute):
+                    patch.object(cpu_demo, "execute", side_effect=fake_execute), \
+                    patch.dict(os.environ, _audio_env(root / "tools")):
                 code = cpu_demo.main(["run", "--turns", str(turns), "--card", str(card)])
 
         self.assertEqual(code, 0)
         texts = [call.args[0] for call in notify.call_args_list]
-        self.assertEqual(texts[0], "Прогон cpu-i5 начался")
+        self.assertTrue(texts[0].startswith("Прогон cpu-i5 начался"))
         self.assertIn("Ячейка haru-q4/01.wav: ok", texts)
         self.assertIn("Ячейка haru-q4/02.wav: error", texts)
         self.assertTrue(texts[-1].startswith("Прогон cpu-i5 завершился"))
@@ -239,6 +332,22 @@ class CpuDemoTests(unittest.TestCase):
         details = " ".join(detail for _, _, detail in updates)
         self.assertNotIn(token, details)
         self.assertIn("***", details)
+
+    def test_missing_audio_tools_stop_before_the_run(self) -> None:
+        updates.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            turns, card = _scenario(root)
+            runs = root / "runs"
+            with patch.object(cpu_demo, "StatusBoard", _Board), \
+                    patch.object(cpu_demo, "RUNS_DIR", runs), \
+                    patch.object(cpu_demo.shutil, "which", return_value=None), \
+                    patch.object(cpu_demo, "execute") as execute, \
+                    patch.dict(os.environ, {"BENCH_FFMPEG": "", "BENCH_FFPROBE": "", "BENCH_PREPARE": ""}):
+                code = cpu_demo.main(["run", "--turns", str(turns), "--card", str(card)])
+        self.assertEqual(code, 2)
+        execute.assert_not_called()
+        self.assertTrue(any(stage == "sources" and state == "error" for stage, state, _ in updates))
 
     def test_default_turns_are_kseniya(self) -> None:
         self.assertEqual(cpu_demo.DEFAULT_TURNS.name, "kseniya")

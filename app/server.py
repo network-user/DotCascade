@@ -71,9 +71,9 @@ except PresetError as exc:
     raise SystemExit(f"Пресеты звонка не загрузились: {exc}") from exc
 
 HOST = "127.0.0.1"
-PORT = 8765
+PORT = int(os.environ.get("DOTCASCADE_PORT", "8765"))
 UPSTREAM_HOST = "127.0.0.1"
-UPSTREAM_PORT = 8091
+UPSTREAM_PORT = int(os.environ.get("DOTCASCADE_UPSTREAM_PORT", "8091"))
 
 # Не копировать с ответа speech.cpp: тело уже без chunked-рамки, сокет наш.
 HOP_BY_HOP = frozenset({"transfer-encoding", "connection", "keep-alive"})

@@ -107,8 +107,8 @@ class OnCellTests(unittest.TestCase):
                     for line in (out_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()
                     if line
                 ]
-                self.assertEqual(len(lines), 2)
-                self.assertEqual(lines, [item.as_dict() for item in produced])
+                self.assertEqual(len(lines), len(seen) + 1)
+                self.assertEqual(lines, [item.as_dict() for item in produced[:len(seen) + 1]])
                 seen.append(row)
 
             with patch("bench.runner.run_cell", side_effect=fake_run_cell):
@@ -139,7 +139,7 @@ class OnCellTests(unittest.TestCase):
         self.assertEqual([line["run"] for line in lines], expected)
         self.assertEqual(run_cell.call_count, len(expected))
 
-    def test_on_cell_exception_propagates_after_the_row_is_journaled(self) -> None:
+    def test_on_cell_exception_is_logged_and_does_not_stop_later_cells(self) -> None:
         def fake_run_cell(profile_name, profile, run, card, turns, out_dir):
             return [_row(profile_name, run["id"], "-")]
 
@@ -149,17 +149,18 @@ class OnCellTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             turns, card, out_dir = self._layout(Path(tmp))
             with patch("bench.runner.run_cell", side_effect=fake_run_cell) as run_cell:
-                with self.assertRaises(RuntimeError) as caught:
-                    execute("cpu-i5", turns, card, out_dir, True, on_cell)
+                code = execute("cpu-i5", turns, card, out_dir, True, on_cell)
             lines = [
                 json.loads(line)
                 for line in (out_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()
                 if line
             ]
-        first = runs_for(load_catalog(), "cpu-i5")[0]["id"]
-        self.assertEqual(str(caught.exception), f"stop {first}")
-        self.assertEqual(run_cell.call_count, 1)
-        self.assertEqual([line["run"] for line in lines], [first])
+            callback_errors = (out_dir / "callback-errors.log").read_text(encoding="utf-8")
+        expected = [run["id"] for run in runs_for(load_catalog(), "cpu-i5")]
+        self.assertEqual(code, 0)
+        self.assertEqual(run_cell.call_count, len(expected))
+        self.assertEqual([line["run"] for line in lines], expected)
+        self.assertEqual(callback_errors.count("RuntimeError: stop"), len(expected))
 
 
 if __name__ == "__main__":

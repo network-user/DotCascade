@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Один CPU-прогон статьи после git clone.
-# Спрашивает Telegram и необязательный HF_TOKEN, собирает speech.cpp и llama.cpp,
-# качает веса, сначала гоняет речь в речь, затем каскад, и шлёт архив частями.
+# Использует только переданные через environment credentials, собирает CPU stack,
+# получает модели, прогоняет все статьи и сохраняет архив.
 # status только печатает out/bench/status.json и ничего не качает.
 # Вызов: bash scripts/cpu-demo.sh [run|status]
 set -euo pipefail
@@ -9,7 +9,18 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-cmd="${1:-run}"
+cmd="run"
+case "${1:-}" in
+    "") ;;
+    status) cmd="status" ;;
+    run) ;;
+    -h|--help) cmd="help" ;;
+    -*) ;;
+    *)
+        echo "Usage: bash scripts/cpu-demo.sh [run|status] [options]" >&2
+        exit 2
+        ;;
+esac
 
 if [[ "$cmd" == "run" ]]; then
     if command -v apt-get >/dev/null 2>&1; then
@@ -18,41 +29,24 @@ if [[ "$cmd" == "run" ]]; then
         command -v g++ >/dev/null 2>&1 || missing+=(g++)
         command -v git >/dev/null 2>&1 || missing+=(git)
         command -v curl >/dev/null 2>&1 || missing+=(curl)
-        command -v pkg-config >/dev/null 2>&1 || missing+=(pkg-config)
-        if ! pkg-config --exists opus 2>/dev/null; then
-            missing+=(libopus-dev)
-        fi
+        command -v ffmpeg >/dev/null 2>&1 || missing+=(ffmpeg)
+        command -v ffprobe >/dev/null 2>&1 || missing+=(ffprobe)
         if ! python3 -c "import venv" >/dev/null 2>&1; then
             missing+=(python3-venv)
         fi
         if [[ ${#missing[@]} -gt 0 ]]; then
             echo "Не хватает пакетов: ${missing[*]}"
-            if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-                sudo -n apt-get update || true
-                sudo -n apt-get install -y build-essential cmake git curl pkg-config libopus-dev python3-venv python3-pip || echo "apt не поставил пакеты. Шаг сборки запишет, чего не хватило."
+            install_cmd="export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y build-essential cmake git curl ffmpeg python3-venv python3-pip"
+            if [[ "$(id -u)" -eq 0 ]]; then
+                bash -c "$install_cmd" || echo "apt could not install packages; preparation will record the missing dependency."
+            elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+                sudo -n bash -c "$install_cmd" || echo "apt could not install packages; preparation will record the missing dependency."
             else
-                echo "От root: apt-get install -y build-essential cmake git curl pkg-config libopus-dev python3-venv python3-pip"
+                echo "От root: apt-get install -y build-essential cmake git curl ffmpeg python3-venv python3-pip"
             fi
         fi
     fi
-    if [[ -t 0 ]]; then
-        if [[ -z "${TELEGRAM_BOT_TOKEN:-}" || -z "${TELEGRAM_CHAT_ID:-}" ]]; then
-            echo "Telegram. Пустой ответ оставляет отправку выключенной."
-            read -r -p "Токен бота: " TELEGRAM_BOT_TOKEN || true
-            read -r -p "Id чата (в личке с ботом это id пользователя): " TELEGRAM_CHAT_ID || true
-            export TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID
-        fi
-        if [[ -z "${HF_TOKEN:-}" ]]; then
-            echo "Hugging Face нужен только для PersonaPlex."
-            echo "Сначала прими лицензию https://huggingface.co/nvidia/personaplex-7b-v1"
-            read -r -s -p "HF_TOKEN (пусто — пропустить PersonaPlex): " HF_TOKEN || true
-            echo
-            export HF_TOKEN
-        fi
-    fi
-    if [[ -z "${BENCH_PERSONAPLEX_VOICE:-}" ]]; then
-        export BENCH_PERSONAPLEX_VOICE="NATM1.pt"
-    fi
+    # Optional Telegram variables are read only from the environment.
     export BENCH_PREPARE=1
     export BENCH_SEND_ARCHIVE=1
     export DOTCASCADE_NO_OPEN=1

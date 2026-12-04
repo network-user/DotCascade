@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 MATRIX_PATH = Path(__file__).with_name("matrix.json")
-KINDS = frozenset({"cascade", "haru", "personaplex", "moshi", "qwen-omni", "freeze", "manual", "remote-text"})
+KINDS = frozenset({"cascade", "haru", "personaplex", "moshi", "qwen-omni", "qwen3-omni-cpu", "freeze", "manual", "remote-text"})
 
 
 class CatalogError(RuntimeError):
@@ -39,12 +39,14 @@ def load_catalog(path: Path | None = None) -> dict:
 
 
 # Прогон статьи на CPU. Сначала речь в речь, затем каскад.
-# Q5/Q6, CTC, multilingual и голос Qwen остаются в матрице для GPU, но не здесь.
+# Haru Q5/Q6 и голос Qwen остаются в матрице для GPU и сюда не входят.
 CPU_ARTICLE_RUNS = (
     "haru-q8",
     "haru-q4",
-    "personaplex",
+    "qwen3-omni-cpu",
     "cascade-gigaam-rnnt-qwen4b-silero",
+    "cascade-gigaam-ctc-qwen4b-silero",
+    "cascade-gigaam-multi-qwen4b-silero",
     "cascade-qwen-asr-qwen4b-silero",
 )
 

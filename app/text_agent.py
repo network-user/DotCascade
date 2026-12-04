@@ -20,7 +20,7 @@ PERSONA_DIR = Path(__file__).resolve().parents[1] / "persona"
 SETTINGS_PATH = PERSONA_DIR / "text-agent.json"
 TOKEN_PATH = PERSONA_DIR / "text-agent.token"
 
-LOCAL_BASE = "http://127.0.0.1:8092/v1"
+LOCAL_BASE = os.environ.get("DOTCASCADE_TEXT_BASE", "http://127.0.0.1:8092/v1")
 DEFAULT_API_MODEL = "deepseek-v4-flash"
 PROVIDERS = ("local", "api")
 _DROPPED_BASES = (

@@ -23,6 +23,38 @@ class Row:
     note: str
     rss_kb: int | None = None
     timing: str = ""
+    model_load_seconds: float | None = None
+    inference_seconds: float | None = None
+    run_id: str = ""
+    started_utc: str = ""
+    finished_utc: str = ""
+    conversation_id: str = ""
+    reference_text: str = ""
+    source_reference_text: str = ""
+    input_path: str = ""
+    input_sha256: str = ""
+    input_size_bytes: int | None = None
+    input_format: str = ""
+    input_codec: str = ""
+    input_sample_rate_hz: int | None = None
+    input_channels: int | None = None
+    input_channel_layout: str = ""
+    input_bits_per_sample: int | None = None
+    normalized_path: str = ""
+    normalized_sha256: str = ""
+    input_seconds: float | None = None
+    source_seconds: float | None = None
+    input_offset_start_s: float | None = None
+    input_offset_end_s: float | None = None
+    segment_index: int | None = None
+    output_seconds: float | None = None
+    output_sha256: str = ""
+    output_size_bytes: int | None = None
+    rtfx: float | None = None
+    exit_code: int | None = None
+    error_type: str = ""
+    stdout_log: str = ""
+    stderr_log: str = ""
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -48,28 +80,29 @@ def write_summary(path: Path, rows: list[Row]) -> None:
     lines = [
         "# Прогон",
         "",
-        "| Профиль | Прогон | Ход | Статус | Секунды | Память, МБ | Замер | Ответ |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Профиль | Прогон | Разговор / ход | Статус | Секунды | RTFx | Вход, с | Память, МБ | Ответ |",
+        "|---|---|---|---|---:|---:|---:|---:|---|",
     ]
     for row in rows:
         seconds = "" if row.seconds is None else f"{row.seconds:.2f}"
         memory = "" if row.rss_kb is None else f"{row.rss_kb / 1024:.0f}"
-        timing = row.timing.replace("|", "/").replace("\n", " ")
-        if len(timing) > 120:
-            timing = timing[:120] + "..."
+        rtfx = "" if row.rtfx is None else f"{row.rtfx:.3f}"
+        duration = "" if row.input_seconds is None else f"{row.input_seconds:.2f}"
         answer = (row.answer_text or row.error).replace("|", "/").replace("\n", " ")
         if len(answer) > 80:
             answer = answer[:80] + "..."
+        turn = f"{row.conversation_id}/{row.turn}" if row.conversation_id else row.turn
         lines.append(
             "| "
             + " | ".join((
                 row.profile,
                 row.run,
-                row.turn,
+                turn,
                 row.status,
                 seconds,
+                rtfx,
+                duration,
                 memory,
-                timing,
                 answer,
             ))
             + " |"

@@ -1,14 +1,9 @@
-"""Сборка и запуск CPU-стека статьи. Вызывается только при BENCH_PREPARE=1.
-
-На i5-14500 без видеокарты в прогон входят Haru Q8_0, Haru Q4_K и PersonaPlex,
-затем два каскада на Silero v5.6. Qwen2.5-Omni, Qwen3-Omni, Moshi, Step-Audio,
-Kimi-Audio и Freeze-Omni на этом CPU не стартуют: нет пути без CUDA или веса
-не влезают в 64 ГБ. LFM3-Audio не берётся: у llama.cpp нет одного входа WAV
-и одного выхода WAV. GPU-профиль в матрице остаётся заготовкой и здесь не запускается.
-"""
+"""Build and start the CPU stack for the article benchmark."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import shutil
 import socket
@@ -17,8 +12,10 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
+from bench.catalog import load_catalog
 from bench.measure import vmhwm_kb
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -30,11 +27,25 @@ LLAMA_COMMIT = "483cab3dd913fffcce1ce86edeb3617a7672936f"
 LLAMA_URL = "https://github.com/ggml-org/llama.cpp"
 PERSONAPLEX_COMMIT = "5eaf65760b25b076478166b62a7b84c44bb81124"
 PERSONAPLEX_URL = "https://github.com/NVIDIA/personaplex"
-QWEN_GGUF_URL = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf"
+QWEN_GGUF_REVISION = "a9a60d009fa7ff9606305047c2bf77ac25dbec49"
+QWEN_GGUF_URL = (
+    "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/"
+    f"{QWEN_GGUF_REVISION}/Qwen3-4B-Q4_K_M.gguf"
+)
 QWEN_GGUF_BYTES = 2497280256
-SPEECH_PULL = ("haru-4b:q8_0", "haru-4b:q4_k", "qwen3-asr-0.6b")
+QWEN_GGUF_SHA256 = "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
+SPEECH_PULL = ("haru-4b:q8_0", "haru-4b:q4_k", "qwen3-asr-0.6b", "silero-vad")
 TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
-PORTS = (8091, 8092, 8765)
+_OMNI_VENV_MARKER = {
+    "pip": "25.2",
+    "torch": "2.8.0",
+    "transformers": "5.2.0",
+    "qwen-omni-utils": "0.0.9",
+    "accelerate": "1.10.1",
+    "soundfile": "0.13.1",
+    "huggingface_hub": "0.34.4",
+    "torch_index": TORCH_CPU_INDEX,
+}
 
 
 class PrepareError(RuntimeError):
@@ -47,6 +58,7 @@ class Stack:
     def __init__(self) -> None:
         self._procs: list[tuple[str, subprocess.Popen[bytes]]] = []
         self._logs: list[object] = []
+        self.endpoints: dict[str, str] = {}
 
     def spawn(
         self,
@@ -77,30 +89,37 @@ class Stack:
 
     def close(self) -> None:
         for _, proc in self._procs:
-            if proc.poll() is None:
-                proc.terminate()
-        deadline = time.time() + 8
-        for _, proc in self._procs:
-            if proc.poll() is not None:
-                continue
-            try:
-                proc.wait(timeout=max(0.1, deadline - time.time()))
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            _stop_process(proc)
         for handle in self._logs:
             handle.close()
         self._procs.clear()
         self._logs.clear()
 
 
-def prepare(board) -> Stack:
+def prepare(board, log_dir: Path | None = None) -> Stack:
     """Собирает бинарники, качает веса и поднимает серверы. Ошибка одной модели не обрывает остальные."""
+    global LOG_DIR
     if os.name != "posix":
         raise PrepareError("Сборка CPU-прогона рассчитана на Linux. На Windows стек поднимает scripts/run.ps1.")
-    _require_free_ports()
+    if log_dir is not None:
+        LOG_DIR = Path(log_dir)
+    for key in (
+        "BENCH_QWEN3_OMNI_SKIP_REASON",
+        "BENCH_QWEN3_OMNI_MODEL_DIR",
+        "BENCH_PYTHON_QWEN3_OMNI",
+    ):
+        os.environ.pop(key, None)
     MODELS.mkdir(parents=True, exist_ok=True)
     os.environ["SPEECH_MODEL_DIR"] = str(MODELS)
     stack = Stack()
+    ports = _available_ports(("speech", "llama", "page"))
+    endpoints = {
+        "speech": f"http://127.0.0.1:{ports['speech']}",
+        "llama": f"http://127.0.0.1:{ports['llama']}/v1",
+        "page": f"http://127.0.0.1:{ports['page']}",
+    }
+    stack.endpoints = endpoints
+    os.environ["BENCH_PAGE_URL"] = endpoints["page"]
     notes: list[str] = []
     _step(board, "ggml", lambda: _ensure_ggml(), notes)
     speech = _step(board, "speech-build", _ensure_speech, notes)
@@ -113,13 +132,27 @@ def prepare(board) -> Stack:
     if page_python is not None:
         _step(board, "gigaam", lambda: _preload_gigaam(page_python), notes)
     llama = _step(board, "llama-build", _ensure_llama, notes)
-    _step(board, "personaplex", _ensure_personaplex, notes)
     if llama is not None:
-        _start_llama(board, stack, llama, notes)
+        _start_llama(board, stack, llama, ports["llama"], notes)
     if speech is not None:
-        _start_speech(board, stack, speech, notes)
+        _start_speech(board, stack, speech, ports["speech"], notes)
     if page_python is not None:
-        _start_page(board, stack, page_python, notes)
+        _start_page(board, stack, page_python, ports, notes)
+    # Серверы уже заняли свою память. Проверка до скачивания, чтобы не качать Omni зря.
+    qwen_spec = _qwen3_omni_spec()
+    qwen_skip = _qwen3_omni_preflight(qwen_spec)
+    if qwen_skip:
+        os.environ["BENCH_QWEN3_OMNI_SKIP_REASON"] = qwen_skip
+        board.update("qwen3-omni-cpu", "skipped", qwen_skip)
+        print(f"cpu-prepare: qwen3-omni-cpu skipped: {qwen_skip}", file=sys.stderr)
+    else:
+        os.environ.pop("BENCH_QWEN3_OMNI_SKIP_REASON", None)
+        qwen_model = _step(
+            board, "qwen3-omni-cpu",
+            lambda: _ensure_qwen3_omni(qwen_spec), notes,
+        )
+        if qwen_model is not None:
+            os.environ["BENCH_QWEN3_OMNI_MODEL_DIR"] = str(qwen_model)
     if notes:
         board.update("prepare", "partial", "; ".join(notes)[:500])
     else:
@@ -142,20 +175,39 @@ def _step(board, stage: str, action, notes: list[str]):
     return result
 
 
-def _require_free_ports() -> None:
-    busy = [port for port in PORTS if _port_open(port)]
-    if busy:
-        listed = ", ".join(str(port) for port in busy)
-        raise PrepareError(f"Порт уже занят: {listed}. Закрой предыдущий прогон и запусти снова.")
-
-
-def _port_open(port: int) -> bool:
-    probe = socket.socket()
+def _stop_process(proc: subprocess.Popen[bytes]) -> None:
+    """Останавливает дочерний процесс и дожидается его, чтобы не оставить зомби."""
+    if proc.poll() is not None:
+        return
+    proc.terminate()
     try:
-        probe.settimeout(0.5)
-        return probe.connect_ex(("127.0.0.1", port)) == 0
+        proc.wait(timeout=8)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _available_ports(names: tuple[str, ...]) -> dict[str, int]:
+    sockets: list[socket.socket] = []
+    ports: dict[str, int] = {}
+    try:
+        for name in names:
+            probe = socket.socket()
+            probe.bind(("127.0.0.1", 0))
+            sockets.append(probe)
+            ports[name] = int(probe.getsockname()[1])
     finally:
-        probe.close()
+        for probe in sockets:
+            probe.close()
+    return ports
 
 
 def _ensure_ggml() -> None:
@@ -194,27 +246,55 @@ def _speech_pull(speech: Path) -> None:
 
 def _ensure_qwen_gguf() -> Path:
     dest = MODELS / "Qwen3-4B-Q4_K_M.gguf"
-    if dest.is_file() and dest.stat().st_size == QWEN_GGUF_BYTES:
+    if dest.is_file():
+        if dest.stat().st_size != QWEN_GGUF_BYTES:
+            raise PrepareError(
+                f"Qwen3-4B artifact already exists with an unexpected size at {dest}; "
+                "it was preserved and must be inspected manually"
+            )
+        if _sha256_file(dest) != QWEN_GGUF_SHA256:
+            raise PrepareError(
+                f"Qwen3-4B artifact already exists with an unexpected SHA-256 at {dest}; "
+                "it was preserved and must be inspected manually"
+            )
         return dest
     if dest.exists():
-        dest.unlink()
-    part = dest.with_name(dest.name + ".part")
-    request = urllib.request.Request(QWEN_GGUF_URL, headers={"User-Agent": "DotCascade"})
+        raise PrepareError(
+            f"Qwen3-4B artifact already exists with an unexpected size at {dest}; "
+            "it was preserved and must be inspected manually"
+        )
+    part = dest.with_name(dest.name + f".{uuid.uuid4().hex}.part")
+    deadline = time.monotonic() + 6 * 60 * 60
     try:
-        with urllib.request.urlopen(request, timeout=120) as response, part.open("wb") as out:
+        request = urllib.request.Request(QWEN_GGUF_URL, headers={"User-Agent": "DotCascade"})
+        with urllib.request.urlopen(request, timeout=120) as response, part.open("xb") as out:
             while True:
+                if time.monotonic() > deadline:
+                    raise PrepareError(f"Qwen3-4B download exceeded 6 hours: {part}")
                 chunk = response.read(1024 * 1024)
                 if not chunk:
                     break
                 out.write(chunk)
+            out.flush()
+            os.fsync(out.fileno())
         if not part.is_file() or part.stat().st_size != QWEN_GGUF_BYTES:
             size = part.stat().st_size if part.is_file() else 0
-            raise PrepareError(f"Qwen3-4B скачался размером {size}, ожидался {QWEN_GGUF_BYTES}")
+            raise PrepareError(f"Qwen3-4B download at {part} has {size} bytes; expected {QWEN_GGUF_BYTES}")
+        if _sha256_file(part) != QWEN_GGUF_SHA256:
+            raise PrepareError(f"Qwen3-4B download at {part} has an unexpected SHA-256")
         part.replace(dest)
-    finally:
-        if part.exists():
-            part.unlink()
+    except Exception:
+        part.unlink(missing_ok=True)
+        raise
     return dest
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _ensure_silero() -> Path:
@@ -226,11 +306,52 @@ def _ensure_silero() -> Path:
     return ensure_model()
 
 
+def _venv_marker(python: Path) -> Path:
+    return python.parent.parent / ".dotcascade-venv.json"
+
+
+def _cascade_fingerprint() -> dict[str, str]:
+    requirements = REPO_ROOT / "app" / "requirements.txt"
+    return {
+        "requirements_sha256": hashlib.sha256(requirements.read_bytes()).hexdigest(),
+        "pip": "25.2",
+        "torch": "2.8.0",
+        "torchaudio": "2.8.0",
+        "torch_index": TORCH_CPU_INDEX,
+    }
+
+
+def _marker_matches(path: Path, expected: dict[str, str]) -> bool:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    return isinstance(data, dict) and all(data.get(key) == value for key, value in expected.items())
+
+
+def _write_marker(path: Path, payload: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    with temporary.open("w", encoding="utf-8", newline="\n") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+
+
 def _ensure_cascade_venv() -> Path:
     python = _venv_python(VENVS / "cascade")
-    _pip(python, ["install", "--upgrade", "pip"], timeout=600)
-    _pip(python, ["install", "torch", "torchaudio", "--index-url", TORCH_CPU_INDEX], timeout=3600)
+    marker = _venv_marker(python)
+    expected = _cascade_fingerprint()
+    if _marker_matches(marker, expected):
+        _snapshot_python_packages("cascade", python)
+        return python
+    _pip(python, ["install", "pip==25.2"], timeout=600)
+    _pip(python, ["install", "torch==2.8.0", "torchaudio==2.8.0", "--index-url", TORCH_CPU_INDEX], timeout=3600)
     _pip(python, ["install", "-r", str(REPO_ROOT / "app" / "requirements.txt")], timeout=1800)
+    _write_marker(marker, expected)
+    _snapshot_python_packages("cascade", python)
     return python
 
 
@@ -241,13 +362,156 @@ def _preload_gigaam(python: Path) -> None:
         "from asr_catalog import resolve_asr\n"
         "from gigaam_asr import preload\n"
         "preload(resolve_asr('gigaam:v4_rnnt'))\n"
+        "preload(resolve_asr('gigaam:v4_ctc'))\n"
+        "preload(resolve_asr('gigaam:multilingual_v2_rnnt'))\n"
     )
     _check([str(python), "-c", code], timeout=1800, cwd=REPO_ROOT / "app")
 
 
+def _qwen3_omni_spec() -> dict:
+    runs = load_catalog()["runs"]
+    for run in runs:
+        if run.get("id") == "qwen3-omni-cpu":
+            return run
+    raise PrepareError("В матрице нет описания qwen3-omni-cpu")
+
+
+def _qwen3_omni_preflight(spec: dict, *, check_disk: bool = True) -> str:
+    memory = _memory_facts()
+    if memory is None:
+        return "Нельзя определить MemTotal/MemAvailable в /proc/meminfo"
+    gib = 1024**3
+    total_gib = memory["total_bytes"] / gib
+    available_gib = memory["available_bytes"] / gib
+    minimum_total = float(spec["min_ram_gib"])
+    minimum_available = float(spec["min_available_ram_gib"])
+    if total_gib < minimum_total:
+        return (
+            f"RAM {total_gib:.1f} GiB total, нужно не менее {minimum_total:.0f} GiB; "
+            "веса не скачивались"
+        )
+    if available_gib < minimum_available:
+        return (
+            f"RAM доступно {available_gib:.1f} GiB, нужно не менее {minimum_available:.0f} GiB; "
+            "веса не скачивались"
+        )
+    model_dir = MODELS / "Qwen3-Omni-30B-A3B-Instruct"
+    if check_disk and not _qwen3_omni_ready(spec):
+        try:
+            free_gib = shutil.disk_usage(MODELS).free / gib
+        except OSError as exc:
+            return f"Не удалось проверить свободное место на диске: {exc}"
+        minimum_disk = float(spec["min_disk_gib"])
+        if free_gib < minimum_disk:
+            return (
+                f"Свободно на диске {free_gib:.1f} GiB, нужно не менее {minimum_disk:.0f} GiB; "
+                "веса не скачивались"
+            )
+    return ""
+
+
+def _memory_facts() -> dict[str, int] | None:
+    values: dict[str, int] = {}
+    try:
+        lines = Path("/proc/meminfo").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] in {"MemTotal:", "MemAvailable:"}:
+            values[parts[0]] = int(parts[1]) * 1024
+    if "MemTotal:" not in values or "MemAvailable:" not in values:
+        return None
+    total_bytes = values["MemTotal:"]
+    available_bytes = values["MemAvailable:"]
+    cgroup_max = None
+    cgroup_current = None
+    for limit_path, current_path in (
+        (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory.current")),
+        (Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"), Path("/sys/fs/cgroup/memory/memory.usage_in_bytes")),
+    ):
+        try:
+            raw_limit = limit_path.read_text(encoding="utf-8").strip()
+            raw_current = current_path.read_text(encoding="utf-8").strip()
+            if raw_limit != "max":
+                parsed_limit = int(raw_limit)
+                parsed_current = int(raw_current)
+                if 0 < parsed_limit < (1 << 60):
+                    cgroup_max = parsed_limit
+                    cgroup_current = parsed_current
+                    break
+        except (OSError, ValueError):
+            continue
+    if cgroup_max is not None and cgroup_current is not None and cgroup_max < total_bytes:
+        total_bytes = cgroup_max
+        available_bytes = min(available_bytes, max(0, cgroup_max - cgroup_current))
+    return {"total_bytes": total_bytes, "available_bytes": available_bytes}
+
+
+def _qwen3_omni_ready(spec: dict) -> bool:
+    root = MODELS / "Qwen3-Omni-30B-A3B-Instruct"
+    marker = root / ".dotcascade-ready.json"
+    if not (root / "config.json").is_file() or not marker.is_file():
+        return False
+    try:
+        metadata = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    return (
+        isinstance(metadata, dict)
+        and metadata.get("repo") == spec.get("model_repo")
+        and metadata.get("revision") == spec.get("revision")
+    )
+
+
+def _ensure_qwen3_omni(spec: dict) -> Path:
+    root = MODELS / "Qwen3-Omni-30B-A3B-Instruct"
+    python = _venv_python(VENVS / "qwen3-omni-cpu")
+    marker = _venv_marker(python)
+    if _marker_matches(marker, _OMNI_VENV_MARKER):
+        _snapshot_python_packages("qwen3-omni-cpu", python)
+    else:
+        _pip(python, ["install", "pip==25.2"], timeout=600)
+        _pip(python, ["install", "torch==2.8.0", "--index-url", TORCH_CPU_INDEX], timeout=3600)
+        _pip(python, [
+            "install",
+            "transformers==5.2.0",
+            "qwen-omni-utils==0.0.9",
+            "accelerate==1.10.1",
+            "soundfile==0.13.1",
+            "huggingface_hub==0.34.4",
+        ], timeout=3600)
+        _write_marker(marker, _OMNI_VENV_MARKER)
+        _snapshot_python_packages("qwen3-omni-cpu", python)
+    if _qwen3_omni_ready(spec):
+        os.environ["BENCH_QWEN3_OMNI_MODEL_DIR"] = str(root)
+        os.environ["BENCH_PYTHON_QWEN3_OMNI"] = str(python)
+        return root
+    code = (
+        "import json\n"
+        "from huggingface_hub import snapshot_download\n"
+        f"snapshot_download(repo_id={spec['model_repo']!r}, "
+        f"revision={spec['revision']!r}, local_dir={str(root)!r})\n"
+        f"with open({str(root / '.dotcascade-ready.json')!r}, 'w', encoding='utf-8') as marker:\n"
+        f"    json.dump({{'repo': {spec['model_repo']!r}, 'revision': {spec['revision']!r}}}, marker)\n"
+        "    marker.write('\\n')\n"
+        "    marker.flush()\n"
+        "    import os\n"
+        "    os.fsync(marker.fileno())\n"
+    )
+    _check([str(python), "-c", code], timeout=86400, cwd=REPO_ROOT)
+    if not (root / "config.json").is_file():
+        raise PrepareError(f"Загрузка Qwen3-Omni не создала {root / 'config.json'}")
+    if not _qwen3_omni_ready(spec):
+        raise PrepareError(f"Загрузка Qwen3-Omni не создала marker {root / '.dotcascade-ready.json'}")
+    os.environ["BENCH_QWEN3_OMNI_MODEL_DIR"] = str(root)
+    os.environ["BENCH_PYTHON_QWEN3_OMNI"] = str(python)
+    return root
+
+
 def _ensure_llama() -> Path:
     root = THIRD_PARTY / "llama.cpp"
-    _clone_commit(LLAMA_URL, root, LLAMA_COMMIT)
+    root = _clone_commit(LLAMA_URL, root, LLAMA_COMMIT)
     found = _find_built(root / "build", "llama-server")
     if found is not None:
         return found
@@ -272,7 +536,7 @@ def _ensure_personaplex() -> Path | None:
     if not _opus_present():
         raise PrepareError("Нет libopus. Поставь libopus-dev и запусти снова. Остальной прогон идёт дальше.")
     root = THIRD_PARTY / "personaplex"
-    _clone_commit(PERSONAPLEX_URL, root, PERSONAPLEX_COMMIT)
+    root = _clone_commit(PERSONAPLEX_URL, root, PERSONAPLEX_COMMIT)
     python = _venv_python(VENVS / "personaplex")
     _pip(python, ["install", "--upgrade", "pip"], timeout=600)
     _pip(python, ["install", "torch", "torchaudio", "accelerate", "--index-url", TORCH_CPU_INDEX], timeout=3600)
@@ -283,7 +547,7 @@ def _ensure_personaplex() -> Path | None:
     return python
 
 
-def _start_llama(board, stack: Stack, llama: Path, notes: list[str]) -> None:
+def _start_llama(board, stack: Stack, llama: Path, port: int, notes: list[str]) -> None:
     gguf = MODELS / "Qwen3-4B-Q4_K_M.gguf"
     if not gguf.is_file():
         notes.append("llama: нет Qwen3-4B-Q4_K_M.gguf")
@@ -294,38 +558,43 @@ def _start_llama(board, stack: Stack, llama: Path, notes: list[str]) -> None:
         "llama",
         [
             str(llama), "-m", str(gguf),
-            "--host", "127.0.0.1", "--port", "8092",
+            "--host", "127.0.0.1", "--port", str(port),
             "-ngl", "0", "-c", "2048", "-t", threads, "--reasoning", "off",
         ],
         "llama.log",
         REPO_ROOT,
         os.environ.copy(),
     )
-    _wait_http(board, "llama-serve", "http://127.0.0.1:8092/health", proc, 300, notes)
+    _wait_http(board, "llama-serve", f"http://127.0.0.1:{port}/health", proc, 300, notes)
 
 
-def _start_speech(board, stack: Stack, speech: Path, notes: list[str]) -> None:
+def _start_speech(board, stack: Stack, speech: Path, port: int, notes: list[str]) -> None:
     env = os.environ.copy()
     env["SPEECH_MODEL_DIR"] = str(MODELS)
     proc = stack.spawn(
         "speech",
         [
             str(speech), "serve", "qwen3-asr-0.6b",
-            "--device", "cpu", "--host", "127.0.0.1", "--port", "8091",
+            "--device", "cpu", "--host", "127.0.0.1", "--port", str(port),
         ],
         "speech.log",
         REPO_ROOT,
         env,
     )
-    _wait_http(board, "speech-serve", "http://127.0.0.1:8091/health", proc, 600, notes)
+    _wait_http(board, "speech-serve", f"http://127.0.0.1:{port}/health", proc, 600, notes)
 
 
-def _start_page(board, stack: Stack, python: Path, notes: list[str]) -> None:
+def _start_page(board, stack: Stack, python: Path, ports: dict[str, int], notes: list[str]) -> None:
     env = os.environ.copy()
     env["DOTCASCADE_NO_OPEN"] = "1"
     env["SPEECH_MODEL_DIR"] = str(MODELS)
-    proc = stack.spawn("page", [str(python), "server.py"], "page.log", REPO_ROOT / "app", env)
-    _wait_http(board, "page", "http://127.0.0.1:8765/api/presets", proc, 120, notes)
+    env["DOTCASCADE_PORT"] = str(ports["page"])
+    env["DOTCASCADE_UPSTREAM_PORT"] = str(ports["speech"])
+    env["DOTCASCADE_SPEECH_BASE"] = f"http://127.0.0.1:{ports['speech']}"
+    env["DOTCASCADE_TEXT_BASE"] = f"http://127.0.0.1:{ports['llama']}/v1"
+    env["PYTHONUNBUFFERED"] = "1"
+    proc = stack.spawn("page", [str(python), "-u", "server.py"], "page.log", REPO_ROOT / "app", env)
+    _wait_http(board, "page", f"http://127.0.0.1:{ports['page']}/api/presets", proc, 120, notes)
 
 
 def _wait_http(board, stage: str, url: str, proc: subprocess.Popen[bytes], timeout: float, notes: list[str]) -> None:
@@ -344,6 +613,7 @@ def _wait_http(board, stage: str, url: str, proc: subprocess.Popen[bytes], timeo
     detail = f"нет ответа {url} за {int(timeout)} с. Лог: {LOG_DIR}"
     board.update(stage, "error", detail)
     notes.append(f"{stage}: {detail}")
+    _stop_process(proc)
 
 
 def _http_ok(url: str) -> bool:
@@ -359,7 +629,8 @@ def _venv_python(root: Path) -> Path:
     if python.is_file():
         return python
     if root.exists():
-        shutil.rmtree(root)
+        root = root.with_name(root.name + "-" + uuid.uuid4().hex[:8])
+        python = root / "bin" / "python"
     _check([sys.executable, "-m", "venv", str(root)], timeout=300)
     if not python.is_file():
         raise PrepareError(f"venv не создал {python}")
@@ -370,6 +641,28 @@ def _pip(python: Path, args: list[str], timeout: float) -> None:
     _check([str(python), "-m", "pip", *args], timeout=timeout)
 
 
+def _snapshot_python_packages(name: str, python: Path) -> Path | None:
+    argv = [str(python), "-m", "pip", "freeze", "--all"]
+    try:
+        completed = subprocess.run(argv, capture_output=True, timeout=300, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        _append_prepare_log(argv, 127, str(exc))
+        return None
+    output = (completed.stdout or b"").decode("utf-8", errors="replace")
+    errors = (completed.stderr or b"").decode("utf-8", errors="replace")
+    _append_prepare_log(argv, completed.returncode, output + "\n" + errors)
+    if completed.returncode != 0:
+        return None
+    destination = LOG_DIR / f"{name}-packages.txt"
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(output, encoding="utf-8")
+    except OSError as exc:
+        _append_prepare_log(argv, 1, f"Could not write {destination}: {exc}")
+        return None
+    return destination
+
+
 def _opus_present() -> bool:
     if shutil.which("pkg-config") is None:
         return Path("/usr/include/opus/opus.h").is_file()
@@ -377,17 +670,18 @@ def _opus_present() -> bool:
     return completed.returncode == 0
 
 
-def _clone_commit(url: str, dest: Path, commit: str) -> None:
+def _clone_commit(url: str, dest: Path, commit: str) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if not (dest / ".git").is_dir():
         if dest.exists():
-            shutil.rmtree(dest)
+            dest = dest.with_name(dest.name + "-" + uuid.uuid4().hex[:8])
         _check(["git", "clone", "--filter=blob:none", url, str(dest)], timeout=1800)
     head = _git_head(dest)
     if head == commit:
-        return
+        return dest
     _check(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", commit], timeout=1800)
     _check(["git", "-C", str(dest), "checkout", "--detach", commit], timeout=120)
+    return dest
 
 
 def _git_head(dest: Path) -> str:
