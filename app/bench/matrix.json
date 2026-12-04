@@ -118,25 +118,29 @@
       "id": "personaplex",
       "kind": "personaplex",
       "title": "NVIDIA PersonaPlex, офлайн WAV",
-      "profiles": ["gpu-instance"]
+      "profiles": ["cpu-i5", "gpu-instance"],
+      "timeout_s": 7200
     },
     {
       "id": "moshi-file",
       "kind": "moshi",
       "title": "Kyutai Moshi, файл через moshi.run_inference",
-      "profiles": ["gpu-instance"]
+      "profiles": ["cpu-i5", "gpu-instance"],
+      "timeout_s": 7200
     },
     {
       "id": "qwen25-omni-3b",
       "kind": "qwen-omni",
       "title": "Qwen2.5-Omni 3B, короткий WAV",
-      "profiles": ["gpu-instance"]
+      "profiles": ["cpu-i5", "gpu-instance"],
+      "timeout_s": 3600
     },
     {
       "id": "freeze-omni",
       "kind": "freeze",
       "title": "Freeze-Omni, bin/inference.py",
-      "profiles": ["gpu-instance"]
+      "profiles": ["cpu-i5", "gpu-instance"],
+      "timeout_s": 7200
     },
     {
       "id": "llama-omni2",

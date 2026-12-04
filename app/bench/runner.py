@@ -790,11 +790,22 @@ def _qwen3_omni_batch(
     return rows
 
 
+def _preflight_skip(profile_name: str, run: dict, turns: list[Path], reason: str, note: str) -> list[Row]:
+    """Ресурсы или лицензия не пускают модель. Это не дырка установки."""
+    return [
+        _row(
+            profile_name, run["id"], wav.name, "skipped",
+            error=reason, note=note, input_file=wav, error_type="ResourcePreflight",
+        )
+        for wav in turns
+    ]
+
+
 def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: list[Path], out_dir: Path) -> list[Row]:
     """Одна технология на все реплики. Чужой вид не подменяется каскадом."""
     kind = run["kind"]
     device = str(profile.get("speech_device") or "cpu")
-    timeout = float(profile.get("timeout_s") or 600)
+    timeout = float(run.get("timeout_s") or profile.get("timeout_s") or 600)
     if kind == "cascade":
         return _cascade(profile, run, card, turns, out_dir, profile_name)
     if kind == "remote-text":
@@ -820,6 +831,9 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
         )
     if kind == "personaplex":
         note = "PersonaPlex говорит по-английски. Русский промпт проверяет модель, а не обещает русский ответ. Весь WAV считается речью ребёнка."
+        skip = os.environ.get("BENCH_PERSONAPLEX_SKIP_REASON", "").strip()
+        if skip:
+            return _preflight_skip(profile_name, run, turns, skip, note)
         python = python_bin("BENCH_PYTHON_PERSONAPLEX")
         missing = None if _interp_has(python, "moshi.offline") else "Нет модуля moshi.offline. Это пакет NVIDIA PersonaPlex, не сервер Kyutai."
         return _command_rows(
@@ -829,6 +843,9 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
         )
     if kind == "moshi":
         note = "Kyutai Moshi говорит по-английски. README описывает живой сервер; файл гоняет moshi.run_inference с batch-size 1."
+        skip = os.environ.get("BENCH_MOSHI_SKIP_REASON", "").strip()
+        if skip:
+            return _preflight_skip(profile_name, run, turns, skip, note)
         python = python_bin("BENCH_PYTHON_MOSHI")
         missing = None if _interp_has(python, "moshi.run_inference") else "Нет модуля moshi.run_inference. Пакет Kyutai и PersonaPlex оба называются moshi, их не ставят в одно окружение."
         return _command_rows(
@@ -838,6 +855,9 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
         )
     if kind == "qwen-omni":
         note = "Qwen2.5-Omni-3B. 7B BF16 в README занимает больше 31 ГБ и на 24 ГБ не ставится. Другая квантизация сама не подставляется."
+        skip = os.environ.get("BENCH_QWEN25_OMNI_SKIP_REASON", "").strip()
+        if skip:
+            return _preflight_skip(profile_name, run, turns, skip, note)
         return _command_rows(
             profile_name, run, turns, out_dir,
             lambda wav, out: qwen_argv(wav, out, card),
@@ -886,8 +906,11 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
             float(run.get("timeout_per_turn_s") or timeout),
         )
     if kind == "freeze":
+        note = "Freeze-Omni отвечает на один WAV. Официальный скрипт вызывает CUDA. Русский в README не заявлен."
+        skip = os.environ.get("BENCH_FREEZE_SKIP_REASON", "").strip()
+        if skip:
+            return _preflight_skip(profile_name, run, turns, skip, note)
         root = Path(os.environ.get("BENCH_FREEZE_ROOT", "").strip() or "")
-        note = "Freeze-Omni отвечает на один WAV. Русский в README не заявлен."
         if not root.is_dir():
             return [_row(
                 profile_name, run["id"], "-", "unavailable",
@@ -897,11 +920,19 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
         script = root / "bin" / "inference.py"
         if not script.is_file():
             return [_row(profile_name, run["id"], "-", "error", error=f"В клоне нет {script}", note=note)]
-        return _command_rows(
-            profile_name, run, turns, out_dir,
-            lambda wav, out: freeze_argv(root, wav, out),
-            timeout, note, None,
-        )
+        previous_path = os.environ.get("PYTHONPATH")
+        os.environ["PYTHONPATH"] = str(root) if not previous_path else str(root) + os.pathsep + previous_path
+        try:
+            return _command_rows(
+                profile_name, run, turns, out_dir,
+                lambda wav, out: freeze_argv(root, wav, out),
+                timeout, note, None,
+            )
+        finally:
+            if previous_path is None:
+                os.environ.pop("PYTHONPATH", None)
+            else:
+                os.environ["PYTHONPATH"] = previous_path
     return [_row(profile_name, run["id"], "-", "error", error=f"Вид {kind} не подключен")]
 
 

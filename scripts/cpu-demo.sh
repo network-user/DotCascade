@@ -31,18 +31,21 @@ if [[ "$cmd" == "run" ]]; then
         command -v curl >/dev/null 2>&1 || missing+=(curl)
         command -v ffmpeg >/dev/null 2>&1 || missing+=(ffmpeg)
         command -v ffprobe >/dev/null 2>&1 || missing+=(ffprobe)
+        if ! { command -v pkg-config >/dev/null 2>&1 && pkg-config --exists opus; } && [[ ! -f /usr/include/opus/opus.h ]]; then
+            missing+=(pkg-config libopus-dev)
+        fi
         if ! python3 -c "import venv" >/dev/null 2>&1; then
             missing+=(python3-venv)
         fi
         if [[ ${#missing[@]} -gt 0 ]]; then
             echo "Не хватает пакетов: ${missing[*]}"
-            install_cmd="export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y build-essential cmake git curl ffmpeg python3-venv python3-pip"
+            install_cmd="export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y build-essential cmake git curl ffmpeg python3-venv python3-pip pkg-config libopus-dev"
             if [[ "$(id -u)" -eq 0 ]]; then
                 bash -c "$install_cmd" || echo "apt could not install packages; preparation will record the missing dependency."
             elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
                 sudo -n bash -c "$install_cmd" || echo "apt could not install packages; preparation will record the missing dependency."
             else
-                echo "От root: apt-get install -y build-essential cmake git curl ffmpeg python3-venv python3-pip"
+                echo "От root: apt-get install -y build-essential cmake git curl ffmpeg python3-venv python3-pip pkg-config libopus-dev"
             fi
         fi
     fi

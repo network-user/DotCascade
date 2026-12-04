@@ -39,9 +39,11 @@ class CatalogTests(unittest.TestCase):
         gpu = {run["id"] for run in runs_for(catalog, "gpu-instance")}
         remote = [run["kind"] for run in runs_for(catalog, "gpu-serverless")]
         self.assertEqual(set(cpu), set(CPU_ARTICLE_RUNS))
-        self.assertNotIn("personaplex", cpu)
+        self.assertIn("personaplex", cpu)
+        self.assertIn("moshi-file", cpu)
+        self.assertIn("qwen25-omni-3b", cpu)
+        self.assertIn("freeze-omni", cpu)
         self.assertIn("qwen3-omni-cpu", cpu)
-        self.assertNotIn("moshi-file", cpu)
         self.assertNotIn("haru-q5", cpu)
         self.assertIn("moshi-file", gpu)
         self.assertIn("haru-q5", gpu)
@@ -52,6 +54,7 @@ class CatalogTests(unittest.TestCase):
         ordered = [run["id"] for run in order_runs(runs_for(catalog, "cpu-i5"), CPU_ARTICLE_RUNS)]
         self.assertEqual(ordered, list(CPU_ARTICLE_RUNS))
         self.assertLess(ordered.index("haru-q8"), ordered.index("cascade-gigaam-rnnt-qwen4b-silero"))
+        self.assertLess(ordered.index("freeze-omni"), ordered.index("cascade-gigaam-rnnt-qwen4b-silero"))
 
     def test_commands_keep_one_utterance_and_the_child(self) -> None:
         card = {"name": "Миша", "facts": "Любит динозавров.", "gift": "конструктор"}
@@ -72,6 +75,24 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("--cpu-offload", cpu_plex)
         self.assertNotIn("--cpu-offload", gpu_plex)
         self.assertIn("--input-wav", cpu_plex)
+        self.assertNotIn("--moshi-weight", moshi)
+
+    def test_personaplex_skip_does_not_fail_the_article(self) -> None:
+        catalog = load_catalog()
+        run = next(item for item in catalog["runs"] if item["id"] == "personaplex")
+        profile = catalog["profiles"]["cpu-i5"]
+        card = {"name": "Миша", "facts": "Любит динозавров.", "gift": "конструктор"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wav = root / "01.wav"
+            _wav(wav)
+            os.environ["BENCH_PERSONAPLEX_SKIP_REASON"] = "нет токена"
+            try:
+                rows = run_cell("cpu-i5", profile, run, card, [wav], root / "out")
+            finally:
+                os.environ.pop("BENCH_PERSONAPLEX_SKIP_REASON", None)
+        self.assertEqual([row.status for row in rows], ["skipped"])
+        self.assertEqual(exit_code(rows, False), 0)
 
     def test_gpu_plan_does_not_carry_a_key(self) -> None:
         text = plan_text()

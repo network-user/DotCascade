@@ -25,8 +25,6 @@ VENVS = REPO_ROOT / "out" / "bench" / "venvs"
 LOG_DIR = REPO_ROOT / "out" / "bench" / "logs"
 LLAMA_COMMIT = "483cab3dd913fffcce1ce86edeb3617a7672936f"
 LLAMA_URL = "https://github.com/ggml-org/llama.cpp"
-PERSONAPLEX_COMMIT = "5eaf65760b25b076478166b62a7b84c44bb81124"
-PERSONAPLEX_URL = "https://github.com/NVIDIA/personaplex"
 QWEN_GGUF_REVISION = "a9a60d009fa7ff9606305047c2bf77ac25dbec49"
 QWEN_GGUF_URL = (
     "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/"
@@ -50,6 +48,10 @@ _OMNI_VENV_MARKER = {
 
 class PrepareError(RuntimeError):
     """Стек нельзя поднимать: порт занят или это не Linux."""
+
+
+class _Skip(RuntimeError):
+    """Модель не стартует. Остальные ячейки идут, код выхода из-за неё не меняется."""
 
 
 class Stack:
@@ -107,6 +109,10 @@ def prepare(board, log_dir: Path | None = None) -> Stack:
         "BENCH_QWEN3_OMNI_SKIP_REASON",
         "BENCH_QWEN3_OMNI_MODEL_DIR",
         "BENCH_PYTHON_QWEN3_OMNI",
+        "BENCH_PERSONAPLEX_SKIP_REASON",
+        "BENCH_MOSHI_SKIP_REASON",
+        "BENCH_QWEN25_OMNI_SKIP_REASON",
+        "BENCH_FREEZE_SKIP_REASON",
     ):
         os.environ.pop(key, None)
     MODELS.mkdir(parents=True, exist_ok=True)
@@ -131,6 +137,12 @@ def prepare(board, log_dir: Path | None = None) -> Stack:
     page_python = _step(board, "cascade-venv", _ensure_cascade_venv, notes)
     if page_python is not None:
         _step(board, "gigaam", lambda: _preload_gigaam(page_python), notes)
+    from bench.s2s_prepare import ensure_freeze, ensure_moshi, ensure_personaplex, ensure_qwen25
+
+    _step_skip(board, "personaplex", ensure_personaplex, notes, "BENCH_PERSONAPLEX_SKIP_REASON")
+    _step_skip(board, "moshi", ensure_moshi, notes, "BENCH_MOSHI_SKIP_REASON")
+    _step_skip(board, "qwen25-omni", ensure_qwen25, notes, "BENCH_QWEN25_OMNI_SKIP_REASON")
+    _step_skip(board, "freeze-omni", ensure_freeze, notes, "BENCH_FREEZE_SKIP_REASON")
     llama = _step(board, "llama-build", _ensure_llama, notes)
     if llama is not None:
         _start_llama(board, stack, llama, ports["llama"], notes)
@@ -158,6 +170,29 @@ def prepare(board, log_dir: Path | None = None) -> Stack:
     else:
         board.update("prepare", "ok")
     return stack
+
+
+def _step_skip(board, stage: str, action, notes: list[str], skip_env: str):
+    """Пропуск по лицензии или диску не попадает в notes и не делает код выхода 1."""
+    os.environ.pop(skip_env, None)
+    board.update(stage, "running")
+    print(f"cpu-prepare: {stage}", file=sys.stderr)
+    try:
+        result = action()
+    except _Skip as exc:
+        reason = _clip(str(exc))
+        os.environ[skip_env] = reason
+        board.update(stage, "skipped", reason)
+        print(f"cpu-prepare: {stage} skipped: {reason}", file=sys.stderr)
+        return None
+    except Exception as exc:
+        detail = _clip(str(exc))
+        board.update(stage, "error", detail)
+        notes.append(f"{stage}: {detail}")
+        print(f"cpu-prepare: {stage}: {detail}", file=sys.stderr)
+        return None
+    board.update(stage, "ok")
+    return result
 
 
 def _step(board, stage: str, action, notes: list[str]):
@@ -527,24 +562,6 @@ def _ensure_llama() -> Path:
     if found is None:
         raise PrepareError("Сборка llama.cpp не положила llama-server")
     return found
-
-
-def _ensure_personaplex() -> Path | None:
-    token = (os.environ.get("HF_TOKEN") or "").strip()
-    if not token:
-        raise PrepareError("Нет HF_TOKEN. PersonaPlex пропущен. Лицензию nvidia/personaplex-7b-v1 нужно принять на Hugging Face.")
-    if not _opus_present():
-        raise PrepareError("Нет libopus. Поставь libopus-dev и запусти снова. Остальной прогон идёт дальше.")
-    root = THIRD_PARTY / "personaplex"
-    root = _clone_commit(PERSONAPLEX_URL, root, PERSONAPLEX_COMMIT)
-    python = _venv_python(VENVS / "personaplex")
-    _pip(python, ["install", "--upgrade", "pip"], timeout=600)
-    _pip(python, ["install", "torch", "torchaudio", "accelerate", "--index-url", TORCH_CPU_INDEX], timeout=3600)
-    _pip(python, ["install", str(root / "moshi")], timeout=1800)
-    os.environ["BENCH_PYTHON_PERSONAPLEX"] = str(python)
-    os.environ.setdefault("BENCH_PERSONAPLEX_VOICE", "NATM1.pt")
-    os.environ["HF_TOKEN"] = token
-    return python
 
 
 def _start_llama(board, stack: Stack, llama: Path, port: int, notes: list[str]) -> None:

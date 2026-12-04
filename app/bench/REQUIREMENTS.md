@@ -37,18 +37,22 @@ One command starts the CPU stack, prepares inputs, runs every eligible article c
 1. Haru 4B Q8_0 speech-to-speech.
 2. Haru 4B Q4_K speech-to-speech.
 3. Qwen3-Omni 30B-A3B speech-to-speech, conditional on preflight.
-4. GigaAM v4 RNN-T, Qwen3-4B Q4, Silero `eugene`.
-5. GigaAM v4 CTC, Qwen3-4B Q4, Silero `eugene`.
-6. GigaAM Multilingual v2 RNN-T, Qwen3-4B Q4, Silero `eugene`.
-7. Qwen3-ASR 0.6B, Qwen3-4B Q4, Silero `eugene`.
+4. NVIDIA PersonaPlex, if `HF_TOKEN` is set and `libopus` is installed.
+5. Kyutai Moshi, file mode, batch size 1.
+6. Qwen2.5-Omni 3B.
+7. Freeze-Omni with Qwen2-7B-Instruct. Its official script calls CUDA.
+8. GigaAM v4 RNN-T, Qwen3-4B Q4, Silero `eugene`.
+9. GigaAM v4 CTC, Qwen3-4B Q4, Silero `eugene`.
+10. GigaAM Multilingual v2 RNN-T, Qwen3-4B Q4, Silero `eugene`.
+11. Qwen3-ASR 0.6B, Qwen3-4B Q4, Silero `eugene`.
 
-The four cascades keep context across turns within each conversation. Haru handles each WAV independently. Qwen3-Omni only downloads after the host has at least 128 GiB total RAM, 96 GiB available RAM and 100 GiB free disk. On the current 64 GiB i5 profile it records a per-turn `skipped` result and downloads no Omni weights.
+The four cascades keep context across turns within each conversation. Haru and the other speech-to-speech cells handle each WAV independently. Qwen3-Omni only downloads after the host has at least 128 GiB total RAM, 96 GiB available RAM and 100 GiB free disk. On the current 64 GiB i5 profile it records a per-turn `skipped` result and downloads no Omni weights. PersonaPlex is `skipped` without `HF_TOKEN` or `libopus`. Moshi is `skipped` without `libopus`. Each of PersonaPlex, Moshi, Qwen2.5-Omni and Freeze-Omni is also `skipped` when the free disk is below its download budget. A `skipped` cell does not fail the profile.
 
-The shell script does not prompt for credentials. Telegram reporting is enabled only when both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are supplied in the environment. Failed cells are recorded as `unavailable` or `error`, the remaining cells continue, and the final exit code is non-zero when a cell is unavailable or fails. A resource-preflight `skipped` Qwen3-Omni cell does not fail the CPU profile. The script does not rent a GPU or contact LowCostGPU.
+The shell script does not prompt for credentials. Telegram reporting is enabled only when both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are supplied in the environment. `HF_TOKEN` is read from the environment and is required only for PersonaPlex. Failed cells are recorded as `unavailable` or `error`, the remaining cells continue, and the final exit code is non-zero when a cell is unavailable or fails. Freeze-Omni is still launched on a CPU host; the official entry point calls CUDA, so that cell can finish as `error` after the weights are downloaded. The script does not rent a GPU or contact LowCostGPU.
 
 ## Results
 
-`results.jsonl` is appended and synced after every completed turn. `results.csv` and `summary.md` are refreshed alongside it. The folder also contains `run.json`, `host.json`, `servers.json`, `status.json`, normalized input audio, the input manifest, generated reply WAV files, per-process stdout and stderr logs, VAD and FFmpeg logs, preparation/server logs and package snapshots for the cascade and Qwen3-Omni virtual environments. The Qwen3-Omni batch writes `qwen3-omni-cpu/batch-metrics.json` with model-load time, total batch time, process status and peak RSS.
+`results.jsonl` is appended and synced after every completed turn. `results.csv` and `summary.md` are refreshed alongside it. The folder also contains `run.json`, `host.json`, `servers.json`, `status.json`, normalized input audio, the input manifest, generated reply WAV files, per-process stdout and stderr logs, VAD and FFmpeg logs, preparation/server logs and package snapshots for the cascade, Qwen3-Omni and speech-to-speech virtual environments. The Qwen3-Omni batch writes `qwen3-omni-cpu/batch-metrics.json` with model-load time, total batch time, process status and peak RSS.
 
 Rows include run and conversation IDs, model and turn, status, input/output text, elapsed time, RTFx, peak process RSS where Linux exposes it, input and output durations, input and output hashes, source format and codec, sample rate, channel count, VAD offsets, exit code, error type and log paths. `out/bench/status.json` shows progress for the latest run.
 
