@@ -21,6 +21,8 @@ class Row:
     audio: str
     error: str
     note: str
+    rss_kb: int | None = None
+    timing: str = ""
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -46,16 +48,31 @@ def write_summary(path: Path, rows: list[Row]) -> None:
     lines = [
         "# Прогон",
         "",
-        "| Профиль | Прогон | Ход | Статус | Секунды | Ответ |",
-        "|---|---|---|---|---|---|",
+        "| Профиль | Прогон | Ход | Статус | Секунды | Память, МБ | Замер | Ответ |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for row in rows:
         seconds = "" if row.seconds is None else f"{row.seconds:.2f}"
-        answer = row.answer_text.replace("|", "/").replace("\n", " ")
+        memory = "" if row.rss_kb is None else f"{row.rss_kb / 1024:.0f}"
+        timing = row.timing.replace("|", "/").replace("\n", " ")
+        if len(timing) > 120:
+            timing = timing[:120] + "..."
+        answer = (row.answer_text or row.error).replace("|", "/").replace("\n", " ")
         if len(answer) > 80:
             answer = answer[:80] + "..."
         lines.append(
-            f"| {row.profile} | {row.run} | {row.turn} | {row.status} | {seconds} | {answer or row.error} |"
+            "| "
+            + " | ".join((
+                row.profile,
+                row.run,
+                row.turn,
+                row.status,
+                seconds,
+                memory,
+                timing,
+                answer,
+            ))
+            + " |"
         )
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 

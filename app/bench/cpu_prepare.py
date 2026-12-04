@@ -19,6 +19,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from bench.measure import vmhwm_kb
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MODELS = REPO_ROOT / "models"
 THIRD_PARTY = REPO_ROOT / "out" / "bench" / "third_party"
@@ -43,23 +45,42 @@ class Stack:
     """Процессы, которые поднял этот прогон. Чужие процессы не трогает."""
 
     def __init__(self) -> None:
-        self._procs: list[subprocess.Popen[bytes]] = []
+        self._procs: list[tuple[str, subprocess.Popen[bytes]]] = []
         self._logs: list[object] = []
 
-    def spawn(self, argv: list[str], log_name: str, cwd: Path, env: dict[str, str]) -> subprocess.Popen[bytes]:
+    def spawn(
+        self,
+        name: str,
+        argv: list[str],
+        log_name: str,
+        cwd: Path,
+        env: dict[str, str],
+    ) -> subprocess.Popen[bytes]:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         handle = (LOG_DIR / log_name).open("ab")
         self._logs.append(handle)
         proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdout=handle, stderr=subprocess.STDOUT)
-        self._procs.append(proc)
+        self._procs.append((name, proc))
         return proc
 
+    def snapshot(self) -> list[dict[str, object]]:
+        """Пик памяти серверов до остановки. После terminate /proc уже не прочитать."""
+        rows: list[dict[str, object]] = []
+        for name, proc in self._procs:
+            rows.append({
+                "name": name,
+                "pid": proc.pid,
+                "alive": proc.poll() is None,
+                "rss_kb": vmhwm_kb(proc.pid),
+            })
+        return rows
+
     def close(self) -> None:
-        for proc in self._procs:
+        for _, proc in self._procs:
             if proc.poll() is None:
                 proc.terminate()
         deadline = time.time() + 8
-        for proc in self._procs:
+        for _, proc in self._procs:
             if proc.poll() is not None:
                 continue
             try:
@@ -270,6 +291,7 @@ def _start_llama(board, stack: Stack, llama: Path, notes: list[str]) -> None:
         return
     threads = str(min(8, os.cpu_count() or 2))
     proc = stack.spawn(
+        "llama",
         [
             str(llama), "-m", str(gguf),
             "--host", "127.0.0.1", "--port", "8092",
@@ -286,6 +308,7 @@ def _start_speech(board, stack: Stack, speech: Path, notes: list[str]) -> None:
     env = os.environ.copy()
     env["SPEECH_MODEL_DIR"] = str(MODELS)
     proc = stack.spawn(
+        "speech",
         [
             str(speech), "serve", "qwen3-asr-0.6b",
             "--device", "cpu", "--host", "127.0.0.1", "--port", "8091",
@@ -301,7 +324,7 @@ def _start_page(board, stack: Stack, python: Path, notes: list[str]) -> None:
     env = os.environ.copy()
     env["DOTCASCADE_NO_OPEN"] = "1"
     env["SPEECH_MODEL_DIR"] = str(MODELS)
-    proc = stack.spawn([str(python), "server.py"], "page.log", REPO_ROOT / "app", env)
+    proc = stack.spawn("page", [str(python), "server.py"], "page.log", REPO_ROOT / "app", env)
     _wait_http(board, "page", "http://127.0.0.1:8765/api/presets", proc, 120, notes)
 
 
@@ -397,6 +420,15 @@ def _find_built(build: Path, name: str) -> Path | None:
     return None
 
 
+def _append_prepare_log(argv: list[str], code: int, text: str) -> None:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    kept = text[-80000:] if len(text) > 80000 else text
+    with (LOG_DIR / "prepare.log").open("a", encoding="utf-8") as handle:
+        handle.write(f"\n$ {' '.join(argv)}\nкод {code}\n{kept}")
+        if kept and not kept.endswith("\n"):
+            handle.write("\n")
+
+
 def _check(argv: list[str], timeout: float, env: dict[str, str] | None = None, cwd: Path | None = None) -> None:
     try:
         completed = subprocess.run(
@@ -408,12 +440,19 @@ def _check(argv: list[str], timeout: float, env: dict[str, str] | None = None, c
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
+        output = ((exc.stdout or b"") + (exc.stderr or b"")).decode("utf-8", errors="replace")
+        _append_prepare_log(argv, 124, output)
         raise PrepareError(f"{Path(argv[0]).name} не уложился в {int(timeout)} с") from exc
     except OSError as exc:
+        _append_prepare_log(argv, 127, str(exc))
         raise PrepareError(str(exc)) from exc
+    output = (completed.stdout or b"").decode("utf-8", errors="replace")
+    errors = (completed.stderr or b"").decode("utf-8", errors="replace")
+    _append_prepare_log(argv, completed.returncode, output + "\n" + errors)
     if completed.returncode != 0:
-        tail = (completed.stderr or completed.stdout or b"").decode("utf-8", errors="replace")
-        raise PrepareError(f"{Path(argv[0]).name} завершился с кодом {completed.returncode}: {_clip(tail)}")
+        raise PrepareError(
+            f"{Path(argv[0]).name} завершился с кодом {completed.returncode}: {_clip(errors or output)}"
+        )
 
 
 def _clip(text: str, limit: int = 400) -> str:

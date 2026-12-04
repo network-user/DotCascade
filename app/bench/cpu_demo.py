@@ -11,13 +11,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 from bench.archive_send import pack_results
 from bench.catalog import CPU_ARTICLE_RUNS, load_catalog, runs_for
-from bench.cpu_prepare import PrepareError, prepare
+from bench.cpu_prepare import LOG_DIR, PrepareError, prepare
+from bench.measure import host_facts
 from bench.runner import BenchError, execute, list_turns, load_card
 from bench.status_board import StatusBoard
 from bench.telegram_progress import from_env, notify, redact, send_file
@@ -249,6 +251,7 @@ def _run(turns_arg: Path | None, card_arg: Path | None) -> int:
         print(f"cpu-demo: {exc}", file=sys.stderr)
         return 2
     planned = len(runs_for(load_catalog(), PROFILE))
+    _write_host()
     board.update("run", "running", f"ячеек {planned}")
     creds = _telegram(board)
     if creds is not None:
@@ -278,7 +281,9 @@ def _run(turns_arg: Path | None, card_arg: Path | None) -> int:
         return 2
     finally:
         if stack is not None:
+            _write_servers(stack)
             stack.close()
+        _publish()
     if code == 0:
         board.update("done", "ok")
     else:
@@ -288,9 +293,43 @@ def _run(turns_arg: Path | None, card_arg: Path | None) -> int:
         if summary.is_file():
             _send_one(summary, creds, board, "Сводка прогона")
         _notify(_finish_line(code), creds, board)
+    _publish()
     if os.environ.get("BENCH_SEND_ARCHIVE") == "1":
         _send_archive(creds, board)
     return code
+
+
+def _write_host() -> None:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (OUT_DIR / "host.json").write_text(
+        json.dumps(host_facts(), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _write_servers(stack: object) -> None:
+    snapshot = getattr(stack, "snapshot", None)
+    if snapshot is None:
+        return
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (OUT_DIR / "servers.json").write_text(
+        json.dumps(snapshot(), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _publish() -> None:
+    """Копирует доску и логи сборки в каталог результатов, чтобы они попали в архив."""
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    if STATUS_PATH.is_file():
+        shutil.copyfile(STATUS_PATH, OUT_DIR / "status.json")
+    if not LOG_DIR.is_dir():
+        return
+    dest = OUT_DIR / "server-logs"
+    dest.mkdir(parents=True, exist_ok=True)
+    for path in LOG_DIR.iterdir():
+        if path.is_file():
+            shutil.copyfile(path, dest / path.name)
 
 
 def _send_archive(creds: tuple[str, str] | None, board: StatusBoard) -> None:

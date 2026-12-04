@@ -7,7 +7,9 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
+import wave
 from collections.abc import Callable
 from pathlib import Path
 
@@ -23,6 +25,7 @@ from bench.commands import (
     qwen_argv,
     talk_argv,
 )
+from bench.measure import timing_lines, vmhwm_kb
 from bench.http_calls import (
     CallError,
     complete_chat,
@@ -81,29 +84,82 @@ def _interp_has(python: str, module: str) -> bool:
     """Тот интерпретатор, которым реально пойдёт ячейка, а не обязательно текущий."""
     if os.path.normcase(os.path.abspath(python)) == os.path.normcase(os.path.abspath(sys.executable)):
         return _module_exists(module)
-    code, _, _, _ = _run_process([python, "-c", f"import {module}"], 180)
+    code, _, _, _, _ = _run_process([python, "-c", f"import {module}"], 180)
     return code == 0
 
 
-def _run_process(argv: list[str], timeout: float) -> tuple[int, str, str, float]:
+def _run_process(argv: list[str], timeout: float) -> tuple[int, str, str, float, int | None]:
+    """Запускает процесс и пока он жив читает пик VmHWM. На Windows пика нет."""
     started = time.perf_counter()
     try:
-        completed = subprocess.run(
-            argv,
-            capture_output=True,
-            timeout=timeout,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        seconds = time.perf_counter() - started
-        stdout = (exc.stdout or b"").decode("utf-8", errors="replace")
-        return 124, stdout, f"Процесс не уложился в {int(timeout)} с", seconds
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as exc:
-        return 127, "", str(exc), time.perf_counter() - started
+        return 127, "", str(exc), time.perf_counter() - started, None
+    peak = _watch_rss(proc)
+    try:
+        stdout_b, stderr_b = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        stdout_b, stderr_b = proc.communicate()
+        peak.stop()
+        seconds = time.perf_counter() - started
+        stdout = (stdout_b or b"").decode("utf-8", errors="replace")
+        return 124, stdout, f"Процесс не уложился в {int(timeout)} с", seconds, peak.value
+    peak.stop()
     seconds = time.perf_counter() - started
-    stdout = completed.stdout.decode("utf-8", errors="replace")
-    stderr = completed.stderr.decode("utf-8", errors="replace")
-    return completed.returncode, stdout, stderr, seconds
+    stdout = (stdout_b or b"").decode("utf-8", errors="replace")
+    stderr = (stderr_b or b"").decode("utf-8", errors="replace")
+    return proc.returncode or 0, stdout, stderr, seconds, peak.value
+
+
+class _RssWatch:
+    """Пик VmHWM, пока процесс ещё не дочитан. После communicate /proc уже нет."""
+
+    def __init__(self) -> None:
+        self.value: int | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self, pid: int) -> None:
+        def sample() -> None:
+            while not self._stop.is_set():
+                current = vmhwm_kb(pid)
+                if current is not None and (self.value is None or current > self.value):
+                    self.value = current
+                self._stop.wait(0.2)
+
+        self._thread = threading.Thread(target=sample, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1)
+
+
+def _write_log(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", errors="replace")
+
+
+def _wav_seconds(path: Path) -> float | None:
+    """Длина ответа. Файл не PCM — длины нет, RTFx остаётся в stderr."""
+    if not path.is_file():
+        return None
+    try:
+        with wave.open(str(path), "rb") as handle:
+            rate = handle.getframerate()
+            if rate <= 0:
+                return None
+            return handle.getnframes() / rate
+    except (wave.Error, EOFError, OSError):
+        return None
+
+
+def _watch_rss(proc: subprocess.Popen[bytes]) -> _RssWatch:
+    watch = _RssWatch()
+    watch.start(proc.pid)
+    return watch
 
 
 def _row(profile: str, run_id: str, turn: str, status: str, **kwargs) -> Row:
@@ -118,6 +174,8 @@ def _row(profile: str, run_id: str, turn: str, status: str, **kwargs) -> Row:
         audio=kwargs.get("audio", ""),
         error=clip_text(kwargs.get("error", "")),
         note=kwargs.get("note", ""),
+        rss_kb=kwargs.get("rss_kb"),
+        timing=kwargs.get("timing", ""),
     )
 
 
@@ -174,22 +232,40 @@ def _command_rows(
     audio_dir.mkdir(parents=True, exist_ok=True)
     for wav in turns:
         out_wav = audio_dir / f"{wav.stem}.wav"
-        code, stdout, stderr, seconds = _run_process(argv_for(wav, out_wav), timeout)
+        code, stdout, stderr, seconds, rss_kb = _run_process(argv_for(wav, out_wav), timeout)
+        _write_log(out_wav.with_name(wav.stem + ".stdout.txt"), stdout)
+        _write_log(out_wav.with_name(wav.stem + ".stderr.txt"), stderr)
+        spoken = stdout.strip()
+        sidecar = out_wav.with_suffix(".json")
+        if not spoken and sidecar.is_file():
+            spoken = sidecar.read_text(encoding="utf-8", errors="replace")
+        source = wav.with_suffix(".txt")
+        source_text = source.read_text(encoding="utf-8").strip() if source.is_file() else ""
+        timing = timing_lines(stderr)
+        heard = _wav_seconds(out_wav)
+        if heard is not None:
+            timing = (timing + " | " if timing else "") + f"wav {heard:.2f} s"
         if code == 0 and out_wav.is_file() and out_wav.stat().st_size > 0:
             rows.append(_row(
                 profile_name, run["id"], wav.name, "ok",
                 seconds=seconds,
-                answer_text=stdout,
+                user_text=source_text,
+                answer_text=spoken,
                 audio=str(out_wav),
                 note=note,
+                rss_kb=rss_kb,
+                timing=timing,
             ))
         else:
             rows.append(_row(
                 profile_name, run["id"], wav.name, "error",
                 seconds=seconds,
-                answer_text=stdout,
+                user_text=source_text,
+                answer_text=spoken,
                 error=stderr or f"Код выхода {code}",
                 note=note,
+                rss_kb=rss_kb,
+                timing=timing,
             ))
     return rows
 

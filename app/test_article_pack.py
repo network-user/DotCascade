@@ -9,6 +9,19 @@ import zipfile
 from pathlib import Path
 
 from bench.archive_send import pack_results
+from bench.measure import parse_vmhwm, timing_lines
+
+
+class MeasureTests(unittest.TestCase):
+    def test_vmhwm_and_timing_lines_keep_the_article_numbers(self) -> None:
+        text = "Name:\tpython\nVmHWM:\t482344 kB\nVmRSS:\t100 kB\n"
+        self.assertEqual(parse_vmhwm(text), 482344)
+        self.assertIsNone(parse_vmhwm("VmRSS:\t10 kB\n"))
+        stderr = "\x1b[32mLoading model in 4.20 s\x1b[0m\nnoise\nreply.wav: 2.50 s of audio, RTFx 1.10\n"
+        self.assertEqual(
+            timing_lines(stderr),
+            "Loading model in 4.20 s | reply.wav: 2.50 s of audio, RTFx 1.10",
+        )
 
 
 class ArchivePackTests(unittest.TestCase):
