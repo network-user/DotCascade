@@ -946,11 +946,13 @@ def execute(
     *,
     run_ids: tuple[str, ...] | None = None,
     prepared_inputs: Any | None = None,
+    prepare_models: bool = False,
 ) -> int:
     """Пишет каждую завершённую реплику в JSONL и обновляет таблицы.
 
     run_ids задаёт порядок статьи. Id, которого нет в профиле, пропускается.
     Прогон профиля, не названный в run_ids, идёт после названных.
+    prepare_models качает speech-to-speech перед ячейкой и после неё помечает веса съёмными.
     """
     catalog = load_catalog()
     selected = order_runs(runs_for(catalog, profile_name), run_ids)
@@ -1057,21 +1059,32 @@ def execute(
     conversation_token = _ACTIVE_CONVERSATIONS.set(conversations)
     previous_card_path = os.environ.get("BENCH_CARD_PATH")
     os.environ["BENCH_CARD_PATH"] = str(card_path.resolve())
+    if prepare_models:
+        from bench.disk_reclaim import mark_finished, reset
+        from bench.s2s_prepare import ensure_run
+
+        reset()
     try:
         for run in selected:
             try:
-                produced = run_cell(profile_name, profile, run, card, turns, out_dir)
-            except JournalError:
-                raise
-            except Exception as exc:
-                produced = [_row(
-                    profile_name, run["id"], "-", "error",
-                    error=f"{type(exc).__name__}: {exc}",
-                    error_type=type(exc).__name__,
-                    note="Необработанная ошибка изолирована в этой ячейке.",
-                )]
-            for row in produced:
-                persist(row)
+                try:
+                    if prepare_models:
+                        ensure_run(run)
+                    produced = run_cell(profile_name, profile, run, card, turns, out_dir)
+                except JournalError:
+                    raise
+                except Exception as exc:
+                    produced = [_row(
+                        profile_name, run["id"], "-", "error",
+                        error=f"{type(exc).__name__}: {exc}",
+                        error_type=type(exc).__name__,
+                        note="Необработанная ошибка изолирована в этой ячейке.",
+                    )]
+                for row in produced:
+                    persist(row)
+            finally:
+                if prepare_models:
+                    mark_finished(str(run.get("id") or ""))
         journal.finalize()
     finally:
         _ACTIVE_ROW_SINK.reset(row_token)

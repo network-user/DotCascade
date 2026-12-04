@@ -3,6 +3,8 @@
 PersonaPlex и Moshi живут в разных venv: оба пакета называются moshi.
 Freeze-Omni официально вызывает CUDA. Подготовка всё равно качает код и веса,
 чтобы ячейка стартовала и записала отказ, а не исчезла из прогона.
+Каждая модель качается перед своей ячейкой. Если на диске нет её бюджета,
+сначала снимаются веса ячеек, которые уже отработали.
 """
 
 from __future__ import annotations
@@ -10,17 +12,20 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import tarfile
 from pathlib import Path
 
 from bench.cpu_prepare import (
     MODELS,
+    REPO_ROOT,
     THIRD_PARTY,
     TORCH_CPU_INDEX,
     VENVS,
     PrepareError,
     _Skip,
     _check,
+    _clip,
     _clone_commit,
     _marker_matches,
     _opus_present,
@@ -30,6 +35,7 @@ from bench.cpu_prepare import (
     _venv_python,
     _write_marker,
 )
+from bench.disk_reclaim import GIB, WORKING_FREE_BYTES, reclaim_until, register
 
 PERSONAPLEX_COMMIT = "5eaf65760b25b076478166b62a7b84c44bb81124"
 PERSONAPLEX_URL = "https://github.com/NVIDIA/personaplex"
@@ -60,8 +66,28 @@ _CPU_TORCH = {
 }
 
 
+def ensure_run(run: dict) -> None:
+    """Готовит одну ячейку. Общие модели к этому моменту уже лежат на диске."""
+    run_id = str(run.get("id") or "")
+    reclaim_until(WORKING_FREE_BYTES, MODELS)
+    if run_id in _HARU_FILES:
+        repo, digest = _HARU_FILES[run_id]
+        register(run_id, [MODELS / repo / digest])
+        return
+    if run_id == "qwen3-omni-cpu":
+        _ensure_qwen3_cell()
+        return
+    action = _CELL_PREPARE.get(run_id)
+    if action is None:
+        return
+    function, skip_env = action
+    _run_skippable(run_id, function, skip_env)
+
+
 def ensure_personaplex() -> Path:
     """Клонирует PersonaPlex, ставит CPU-окружение и качает закреплённые веса."""
+    weights = MODELS / "personaplex-7b-v1"
+    register("personaplex", [weights, VENVS / "personaplex", THIRD_PARTY / "personaplex"])
     token = (os.environ.get("HF_TOKEN") or "").strip()
     if not token:
         raise _Skip(
@@ -70,7 +96,6 @@ def ensure_personaplex() -> Path:
         )
     if not _opus_present():
         raise _Skip("Нет libopus. Поставь libopus-dev и запусти снова.")
-    weights = MODELS / "personaplex-7b-v1"
     if not _weights_ready(weights, PERSONAPLEX_REPO, PERSONAPLEX_REVISION, "model.safetensors"):
         _require_disk(20, "PersonaPlex")
     source = _clone_commit(PERSONAPLEX_URL, THIRD_PARTY / "personaplex", PERSONAPLEX_COMMIT)
@@ -80,6 +105,7 @@ def ensure_personaplex() -> Path:
         ["accelerate==1.10.1", "huggingface_hub==0.34.4"],
         source / "moshi",
     )
+    register("personaplex", [python.parent.parent])
     _snapshot(python, PERSONAPLEX_REPO, PERSONAPLEX_REVISION, weights, "model.safetensors")
     voice_dir = _extract_voice(weights)
     os.environ["HF_TOKEN"] = token
@@ -93,9 +119,10 @@ def ensure_personaplex() -> Path:
 
 def ensure_moshi() -> Path:
     """Отдельное окружение Kyutai. Его нельзя ставить рядом с пакетом PersonaPlex."""
+    weights = MODELS / "moshiko-pytorch-bf16"
+    register("moshi-file", [weights, VENVS / "moshi", THIRD_PARTY / "moshi"])
     if not _opus_present():
         raise _Skip("Нет libopus. Kyutai Moshi зависит от sphn и пропущен.")
-    weights = MODELS / "moshiko-pytorch-bf16"
     ready = _weights_ready(weights, MOSHI_REPO, MOSHI_REVISION, "model.safetensors")
     if not ready:
         _require_disk(18, "Kyutai Moshi")
@@ -106,6 +133,7 @@ def ensure_moshi() -> Path:
         ["huggingface_hub==0.34.4"],
         source / "moshi",
     )
+    register("moshi-file", [python.parent.parent])
     _snapshot(python, MOSHI_REPO, MOSHI_REVISION, weights, "model.safetensors")
     os.environ["BENCH_PYTHON_MOSHI"] = str(python)
     os.environ["BENCH_MOSHI_WEIGHT"] = str(weights / "model.safetensors")
@@ -117,6 +145,7 @@ def ensure_moshi() -> Path:
 def ensure_qwen25() -> Path:
     """Qwen2.5-Omni-3B в локальный каталог. На CPU адаптер грузит fp32."""
     weights = MODELS / "Qwen2.5-Omni-3B"
+    register("qwen25-omni-3b", [weights, VENVS / "qwen25-omni"])
     if not _weights_ready(weights, QWEN25_REPO, QWEN25_REVISION, "config.json"):
         _require_disk(12, "Qwen2.5-Omni-3B")
     python = _cpu_venv(
@@ -135,6 +164,7 @@ def ensure_qwen25() -> Path:
         ],
         None,
     )
+    register("qwen25-omni-3b", [python.parent.parent])
     _snapshot(python, QWEN25_REPO, QWEN25_REVISION, weights, "config.json")
     os.environ["BENCH_PYTHON_QWEN_OMNI"] = str(python)
     os.environ["BENCH_QWEN_OMNI_MODEL"] = str(weights)
@@ -143,12 +173,18 @@ def ensure_qwen25() -> Path:
 
 def ensure_freeze() -> Path:
     """Клон и веса Freeze-Omni плюс Qwen2-7B-Instruct, как в их README."""
+    checkpoints = MODELS / "Freeze-Omni"
+    llm = MODELS / "Qwen2-7B-Instruct"
+    register("freeze-omni", [
+        checkpoints,
+        llm,
+        VENVS / "freeze-omni",
+        THIRD_PARTY / "freeze-omni",
+    ])
     code = _clone_commit(FREEZE_URL, THIRD_PARTY / "freeze-omni", FREEZE_COMMIT)
     script = code / "bin" / "inference.py"
     if not script.is_file():
         raise PrepareError(f"В клоне Freeze-Omni нет {script}")
-    checkpoints = MODELS / "Freeze-Omni"
-    llm = MODELS / "Qwen2-7B-Instruct"
     need_disk = not (
         _weights_ready(checkpoints, FREEZE_REPO, FREEZE_REVISION, "checkpoints/server.json")
         and _weights_ready(llm, QWEN2_REPO, QWEN2_REVISION, "config.json")
@@ -174,6 +210,7 @@ def ensure_freeze() -> Path:
         ],
         None,
     )
+    register("freeze-omni", [python.parent.parent])
     _snapshot(python, FREEZE_REPO, FREEZE_REVISION, checkpoints, "checkpoints/server.json")
     _snapshot(python, QWEN2_REPO, QWEN2_REVISION, llm, "config.json")
     os.environ["BENCH_PYTHON_FREEZE"] = str(python)
@@ -210,15 +247,98 @@ def _cpu_venv(name: str, marker: dict[str, str], packages: list[str], local_pack
     return python
 
 
-def _require_disk(minimum_gib: float, label: str) -> None:
+# speech pull writes <owner>--<name>/<sha256>/<file>. The repository directory is shared by quantizations.
+_HARU_FILES = {
+    "haru-q8": (
+        "sakasegawa--Haru-4B-GGUF",
+        "c372a527e63ca4251429a48863535b8bca03ebd6f414bbf31f28a9d175349934",
+    ),
+    "haru-q4": (
+        "sakasegawa--Haru-4B-GGUF",
+        "e0e5fdd049b41c0510cac04f30468795565ec7f532aeb4552730d75406be19df",
+    ),
+}
+_CELL_PREPARE = {
+    "personaplex": (ensure_personaplex, "BENCH_PERSONAPLEX_SKIP_REASON"),
+    "moshi-file": (ensure_moshi, "BENCH_MOSHI_SKIP_REASON"),
+    "qwen25-omni-3b": (ensure_qwen25, "BENCH_QWEN25_OMNI_SKIP_REASON"),
+    "freeze-omni": (ensure_freeze, "BENCH_FREEZE_SKIP_REASON"),
+}
+
+
+def _run_skippable(stage: str, action, skip_env: str) -> None:
+    """Пропуск по лицензии или диску не делает код выхода 1. Остальные ошибки всплывают в ячейку."""
+    os.environ.pop(skip_env, None)
+    print(f"cpu-prepare: {stage}", file=sys.stderr)
+    _status(stage, "running")
     try:
-        free_gib = shutil.disk_usage(MODELS).free / (1024 ** 3)
+        action()
+    except _Skip as exc:
+        reason = _clip(str(exc))
+        os.environ[skip_env] = reason
+        print(f"cpu-prepare: {stage} skipped: {reason}", file=sys.stderr)
+        _status(stage, "skipped", reason)
+        return
+    except Exception as exc:
+        _status(stage, "error", _clip(str(exc)))
+        raise
+    _status(stage, "ok")
+
+
+def _ensure_qwen3_cell() -> None:
+    """Качает Qwen3-Omni после Haru. Ранний отказ по RAM уже записан подготовкой."""
+    from bench.cpu_prepare import _ensure_qwen3_omni, _qwen3_omni_preflight, _qwen3_omni_spec
+
+    root = MODELS / "Qwen3-Omni-30B-A3B-Instruct"
+    register("qwen3-omni-cpu", [root, VENVS / "qwen3-omni-cpu"])
+    if os.environ.get("BENCH_QWEN3_OMNI_SKIP_REASON", "").strip():
+        return
+    spec = _qwen3_omni_spec()
+    reason = _qwen3_omni_preflight(spec, check_disk=True)
+    if reason:
+        os.environ["BENCH_QWEN3_OMNI_SKIP_REASON"] = reason
+        print(f"cpu-prepare: qwen3-omni-cpu skipped: {reason}", file=sys.stderr)
+        _status("qwen3-omni-cpu", "skipped", reason)
+        return
+    os.environ.pop("BENCH_QWEN3_OMNI_SKIP_REASON", None)
+    print("cpu-prepare: qwen3-omni-cpu", file=sys.stderr)
+    _status("qwen3-omni-cpu", "running", "скачивание")
+    try:
+        _ensure_qwen3_omni(spec)
+    except Exception as exc:
+        _status("qwen3-omni-cpu", "error", _clip(str(exc)))
+        raise
+    python = os.environ.get("BENCH_PYTHON_QWEN3_OMNI", "").strip()
+    extra = [Path(python).parent.parent] if python else []
+    register("qwen3-omni-cpu", [root, VENVS / "qwen3-omni-cpu", *extra])
+    _status("qwen3-omni-cpu", "ok")
+
+
+def _status(stage: str, state: str, detail: str = "") -> None:
+    path = REPO_ROOT / "out" / "bench" / "status.json"
+    if not path.is_file():
+        return
+    try:
+        from bench.status_board import StatusBoard
+
+        StatusBoard(path).update(stage, state, detail)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return
+
+
+def _require_disk(minimum_gib: float, label: str) -> None:
+    removed = reclaim_until(int(minimum_gib * GIB), MODELS)
+    try:
+        free_gib = shutil.disk_usage(MODELS).free / GIB
     except OSError as exc:
         raise _Skip(f"Не удалось проверить свободное место для {label}: {exc}") from exc
     if free_gib < minimum_gib:
+        note = ""
+        if removed:
+            note = " Отработанные веса уже удалены: " + ", ".join(removed) + "."
         raise _Skip(
             f"Свободно на диске {free_gib:.1f} GiB, для {label} нужно не менее {minimum_gib:.0f} GiB; "
-            "веса не скачивались"
+            f"веса не скачивались.{note}"
         )
 
 

@@ -385,6 +385,7 @@ def _run(
                 PROFILE, prepared.staging_dir, card, OUT_DIR,
                 allow_missing=False, on_cell=on_cell, run_ids=CPU_ARTICLE_RUNS,
                 prepared_inputs=prepared,
+                prepare_models=os.environ.get("BENCH_PREPARE") == "1",
             )
         except PrepareError as exc:
             failure = str(exc)

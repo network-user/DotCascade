@@ -177,6 +177,7 @@ class CpuDemoTests(unittest.TestCase):
         self.assertNotEqual(saved_args[1], turns)
         self.assertEqual(saved_kwargs.get("allow_missing"), False)
         self.assertEqual(saved_kwargs.get("run_ids"), CPU_ARTICLE_RUNS)
+        self.assertFalse(saved_kwargs.get("prepare_models"))
         assert prepared is not None
         self.assertEqual(len(prepared.turns), 1)
         self.assertEqual(prepared.turns[0].source_path.resolve(), (turns / "01.wav").resolve())

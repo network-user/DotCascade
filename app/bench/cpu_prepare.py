@@ -99,7 +99,10 @@ class Stack:
 
 
 def prepare(board, log_dir: Path | None = None) -> Stack:
-    """Собирает бинарники, качает веса и поднимает серверы. Ошибка одной модели не обрывает остальные."""
+    """Собирает бинарники, качает общие веса и поднимает серверы.
+
+    Тяжёлые speech-to-speech качаются перед своей ячейкой. Ошибка одной общей модели не обрывает остальные.
+    """
     global LOG_DIR
     if os.name != "posix":
         raise PrepareError("Сборка CPU-прогона рассчитана на Linux. На Windows стек поднимает scripts/run.ps1.")
@@ -137,12 +140,6 @@ def prepare(board, log_dir: Path | None = None) -> Stack:
     page_python = _step(board, "cascade-venv", _ensure_cascade_venv, notes)
     if page_python is not None:
         _step(board, "gigaam", lambda: _preload_gigaam(page_python), notes)
-    from bench.s2s_prepare import ensure_freeze, ensure_moshi, ensure_personaplex, ensure_qwen25
-
-    _step_skip(board, "personaplex", ensure_personaplex, notes, "BENCH_PERSONAPLEX_SKIP_REASON")
-    _step_skip(board, "moshi", ensure_moshi, notes, "BENCH_MOSHI_SKIP_REASON")
-    _step_skip(board, "qwen25-omni", ensure_qwen25, notes, "BENCH_QWEN25_OMNI_SKIP_REASON")
-    _step_skip(board, "freeze-omni", ensure_freeze, notes, "BENCH_FREEZE_SKIP_REASON")
     llama = _step(board, "llama-build", _ensure_llama, notes)
     if llama is not None:
         _start_llama(board, stack, llama, ports["llama"], notes)
@@ -150,49 +147,25 @@ def prepare(board, log_dir: Path | None = None) -> Stack:
         _start_speech(board, stack, speech, ports["speech"], notes)
     if page_python is not None:
         _start_page(board, stack, page_python, ports, notes)
-    # Серверы уже заняли свою память. Проверка до скачивания, чтобы не качать Omni зря.
+    # Серверы уже заняли свою память. Диск смотрится перед ячейкой: к тому моменту Haru уже можно снять.
     qwen_spec = _qwen3_omni_spec()
-    qwen_skip = _qwen3_omni_preflight(qwen_spec)
+    qwen_skip = _qwen3_omni_preflight(qwen_spec, check_disk=False)
     if qwen_skip:
         os.environ["BENCH_QWEN3_OMNI_SKIP_REASON"] = qwen_skip
         board.update("qwen3-omni-cpu", "skipped", qwen_skip)
         print(f"cpu-prepare: qwen3-omni-cpu skipped: {qwen_skip}", file=sys.stderr)
     else:
         os.environ.pop("BENCH_QWEN3_OMNI_SKIP_REASON", None)
-        qwen_model = _step(
-            board, "qwen3-omni-cpu",
-            lambda: _ensure_qwen3_omni(qwen_spec), notes,
+        board.update(
+            "qwen3-omni-cpu",
+            "pending",
+            "скачивание перед ячейкой, если после отработавших моделей хватит диска",
         )
-        if qwen_model is not None:
-            os.environ["BENCH_QWEN3_OMNI_MODEL_DIR"] = str(qwen_model)
     if notes:
         board.update("prepare", "partial", "; ".join(notes)[:500])
     else:
         board.update("prepare", "ok")
     return stack
-
-
-def _step_skip(board, stage: str, action, notes: list[str], skip_env: str):
-    """Пропуск по лицензии или диску не попадает в notes и не делает код выхода 1."""
-    os.environ.pop(skip_env, None)
-    board.update(stage, "running")
-    print(f"cpu-prepare: {stage}", file=sys.stderr)
-    try:
-        result = action()
-    except _Skip as exc:
-        reason = _clip(str(exc))
-        os.environ[skip_env] = reason
-        board.update(stage, "skipped", reason)
-        print(f"cpu-prepare: {stage} skipped: {reason}", file=sys.stderr)
-        return None
-    except Exception as exc:
-        detail = _clip(str(exc))
-        board.update(stage, "error", detail)
-        notes.append(f"{stage}: {detail}")
-        print(f"cpu-prepare: {stage}: {detail}", file=sys.stderr)
-        return None
-    board.update(stage, "ok")
-    return result
 
 
 def _step(board, stage: str, action, notes: list[str]):
@@ -430,17 +403,22 @@ def _qwen3_omni_preflight(spec: dict, *, check_disk: bool = True) -> str:
             f"RAM доступно {available_gib:.1f} GiB, нужно не менее {minimum_available:.0f} GiB; "
             "веса не скачивались"
         )
-    model_dir = MODELS / "Qwen3-Omni-30B-A3B-Instruct"
     if check_disk and not _qwen3_omni_ready(spec):
+        from bench.disk_reclaim import reclaim_until
+
+        minimum_disk = float(spec["min_disk_gib"])
+        removed = reclaim_until(int(minimum_disk * gib), MODELS)
         try:
             free_gib = shutil.disk_usage(MODELS).free / gib
         except OSError as exc:
             return f"Не удалось проверить свободное место на диске: {exc}"
-        minimum_disk = float(spec["min_disk_gib"])
         if free_gib < minimum_disk:
+            note = ""
+            if removed:
+                note = " Отработанные веса уже удалены: " + ", ".join(removed) + "."
             return (
                 f"Свободно на диске {free_gib:.1f} GiB, нужно не менее {minimum_disk:.0f} GiB; "
-                "веса не скачивались"
+                f"веса не скачивались.{note}"
             )
     return ""
 
