@@ -1,35 +1,20 @@
 speech.cpp 0.11.3 · serve
 
-  Qwen3-TTS-12Hz-1.7B-CustomVoice   synthesis    Vulkan1  3.32 s
-  Qwen3-ASR-0.6B                    recognition  Vulkan1  1.20 s
-  silero-vad                        detection    CPU    0.00 s
+  Qwen3-TTS-12Hz-1.7B-CustomVoice   synthesis    Vulkan1  3.40 s
+  Qwen3-ASR-0.6B                    recognition  Vulkan1  1.09 s
+  silero-vad                        detection    CPU    0.01 s
 
   Ready at http://127.0.0.1:8091/
     API at http://127.0.0.1:8091/v1; Ctrl-C stops the server
 
-14:13:37  GET  /health                     200
-14:14:01  GET  /speech/models              200
-14:14:01  GET  /speech/models              200
-14:14:44  GET  /speech/models              200
-14:14:44  GET  /speech/models              200
-14:16:08  GET  /speech/models              200
-14:16:38  POST /v1/audio/transcriptions    200     0.86 s of audio at 16000 Hz: waited 0.001 s, 27 bytes of text in 0.379 s
-14:16:46  GET  /speech/models              200
-14:16:59  POST /v1/audio/transcriptions    200     1.04 s of audio at 16000 Hz: waited 0.000 s, 40 bytes of text in 0.265 s
-14:17:14  POST /v1/audio/transcriptions    200     1.24 s of audio at 16000 Hz: waited 0.000 s, 40 bytes of text in 0.231 s
-14:17:22  GET  /speech/models              200
-14:17:37  POST /v1/audio/transcriptions    200     4.29 s of audio at 16000 Hz: waited 0.000 s, 104 bytes of text in 4.343 s
-14:17:53  POST /v1/audio/transcriptions    200     0.60 s of audio at 16000 Hz: waited 0.000 s, 7 bytes of text in 0.261 s
-14:18:05  GET  /speech/models              200
-14:18:10  POST /v1/audio/transcriptions    200     0.74 s of audio at 16000 Hz: waited 0.001 s, 29 bytes of text in 0.285 s
-14:18:19  POST /v1/audio/transcriptions    200     0.42 s of audio at 16000 Hz: waited 0.000 s, 11 bytes of text in 0.310 s
-14:18:26  POST /v1/audio/transcriptions    200     1.72 s of audio at 16000 Hz: waited 0.000 s, 62 bytes of text in 0.347 s
-14:18:32  POST /v1/audio/transcriptions    200     0.96 s of audio at 16000 Hz: waited 0.001 s, 31 bytes of text in 0.320 s
-14:18:38  POST /v1/audio/transcriptions    200     1.68 s of audio at 16000 Hz: waited 0.000 s, 57 bytes of text in 0.386 s
-14:18:39  GET  /speech/models              200
-14:18:46  POST /v1/audio/transcriptions    200     0.78 s of audio at 16000 Hz: waited 0.001 s, 13 bytes of text in 0.238 s
-14:18:59  POST /speech/load                200
-ggml_vulkan: Device memory allocation of size 1067619776 failed.
-ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory
-ggml_backend_buft_alloc_buffer_n_default: failed to allocate Vulkan1 buffer of size 1067619776
-14:19:01  GET  /speech/models              200
+13:33:29  GET  /health                     200
+13:33:50  GET  /speech/models              200
+13:33:50  GET  /speech/models              200
+13:37:07  GET  /speech/models              200
+13:37:24  POST /v1/audio/speech            200     voice aiden, seed 4552789062444902: waited 0.004 s, time to first audio 0.238 s, 3.12 s of audio in 1.822 s
+13:37:28  POST /v1/audio/speech            200     voice ryan, seed 927696383433958: waited 0.000 s, time to first audio 0.076 s, 5.04 s of audio in 2.459 s
+13:37:33  POST /v1/audio/speech            200     voice dylan, seed 8199494350286067: waited 0.000 s, time to first audio 0.075 s, 2.72 s of audio in 1.376 s
+13:37:37  POST /v1/audio/speech            200     voice ono_anna, seed 6111726402954933: waited 0.000 s, time to first audio 0.078 s, 2.64 s of audio in 1.378 s
+13:37:40  GET  /speech/models              200
+13:37:51  POST /v1/audio/speech            200     voice ryan, seed 576500346786277: waited 0.000 s, time to first audio 0.084 s, 4.48 s of audio in 2.219 s
+13:37:53  POST /v1/audio/speech            200     voice sohee, seed 7684462859142233: waited 0.000 s, time to first audio 0.083 s, 2.64 s of audio in 1.335 s

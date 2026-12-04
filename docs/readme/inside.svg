@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" role="img" aria-label="DotCascade capability map">
+  <title>DotCascade capability map</title>
+  <defs>
+    <linearGradient id="dc-in-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a0b0d"/>
+      <stop offset="0.5" stop-color="#14161a"/>
+      <stop offset="1" stop-color="#0b0c0e"/>
+    </linearGradient>
+    <radialGradient id="dc-in-glow" cx="70%" cy="20%" r="62%">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.12"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.035"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1600" height="900" fill="url(#dc-in-bg)"/>
+  <rect width="1600" height="900" fill="url(#dc-in-glow)"/>
+  <g opacity="0.045" stroke="#ffffff" stroke-width="1">
+    <path d="M0 225 H1600 M0 450 H1600 M0 675 H1600 M400 0 V900 M800 0 V900 M1200 0 V900"/>
+  </g>
+  <text x="96" y="100" fill="#f3f3f1" font-family="Inter, Arial, sans-serif" font-size="48" font-weight="700">Capability map</text>
+  <g fill="#ffffff" fill-opacity="0.035" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1.5">
+    <rect x="96" y="150" width="438" height="260" rx="18"/>
+    <rect x="581" y="150" width="438" height="260" rx="18"/>
+    <rect x="1066" y="150" width="438" height="260" rx="18"/>
+    <rect x="96" y="450" width="438" height="260" rx="18"/>
+    <rect x="581" y="450" width="438" height="260" rx="18"/>
+    <rect x="1066" y="450" width="438" height="260" rx="18"/>
+  </g>
+  <g fill="none" stroke="#f3f3f1" stroke-width="3" stroke-linecap="round">
+    <path d="M134 222v-16m18 16v-32m18 32v-22m18 22v-40"/>
+    <path d="M619 222h22m12 0h12m12 0h22"/>
+    <path d="M1104 222c18-22 36 22 54 0s36-22 54 0"/>
+    <path d="M134 522h66m-52 18h38"/>
+    <path d="M619 522c12-24 28-24 40 0s28 24 40 0"/>
+    <path d="M1104 522h16m12 0v-24m16 24v-38m16 38v-18m16 18h18"/>
+  </g>
+  <g fill="#f3f3f1" font-family="Inter, Arial, sans-serif">
+    <text x="134" y="284" font-size="30" font-weight="700">Synthesis</text>
+    <text x="134" y="330" font-size="21" fill="#a6a7ab">Qwen3-TTS · Irodori-TTS · Drama 3</text>
+    <text x="619" y="284" font-size="30" font-weight="700">Recognition</text>
+    <text x="619" y="330" font-size="21" fill="#a6a7ab">ASR models for files and live input</text>
+    <text x="1104" y="284" font-size="30" font-weight="700">Audio analysis</text>
+    <text x="1104" y="330" font-size="21" fill="#a6a7ab">VAD · diarization · enhancement</text>
+    <text x="134" y="584" font-size="30" font-weight="700">Interfaces</text>
+    <text x="134" y="630" font-size="21" fill="#a6a7ab">C API · HTTP/Realtime · JSON Lines</text>
+    <text x="619" y="584" font-size="30" font-weight="700">Local assistant</text>
+    <text x="619" y="630" font-size="21" fill="#a6a7ab">Python UI on 127.0.0.1:8765</text>
+    <text x="1104" y="584" font-size="30" font-weight="700">WebAssembly</text>
+    <text x="1104" y="630" font-size="21" fill="#a6a7ab">Silero VAD in a browser page</text>
+  </g>
+  <g opacity="0.35" fill="#f3f3f1" font-family="IBM Plex Mono, monospace" font-size="16">
+    <text x="96" y="790">ONE C API · LOCAL MODEL FILES · SHARED REQUEST OPTIONS</text>
+  </g>
+</svg>

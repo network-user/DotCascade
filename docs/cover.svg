@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="DotCascade local speech stack">
+  <title>DotCascade · speech.cpp</title>
+  <defs>
+    <linearGradient id="dc-cover-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a0b0d"/>
+      <stop offset="0.5" stop-color="#14161a"/>
+      <stop offset="1" stop-color="#0b0c0e"/>
+    </linearGradient>
+    <radialGradient id="dc-cover-glow" cx="70%" cy="20%" r="62%">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.14"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="dc-cover-halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1600" height="900" fill="url(#dc-cover-bg)"/>
+  <rect width="1600" height="900" fill="url(#dc-cover-glow)"/>
+  <g opacity="0.045" stroke="#ffffff" stroke-width="1">
+    <path d="M0 225 H1600 M0 450 H1600 M0 675 H1600 M400 0 V900 M800 0 V900 M1200 0 V900"/>
+  </g>
+  <circle cx="1180" cy="460" r="330" fill="url(#dc-cover-halo)"/>
+  <g fill="none" stroke="#f3f3f1" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M980 460h42m38 0h22m32 0h26m36 0h22m32 0h42"/>
+    <path d="M1010 405v110m70-180v250m70-305v360m70-270v180m70-120v60"/>
+    <path d="M1120 600c30 42 70 62 120 62s90-20 120-62"/>
+  </g>
+  <g transform="translate(140 118)" fill="none" stroke="#f3f3f1" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M7 8h34v27H21l-9 7v-7H7z"/>
+    <path d="M14 21h2m6 0h2m6 0h2"/>
+  </g>
+  <text x="138" y="408" font-family="Inter, Arial, sans-serif" font-size="132" font-weight="800" fill="#f3f3f1" letter-spacing="-3">DotCascade</text>
+  <text x="146" y="470" font-family="Inter, Arial, sans-serif" font-size="34" font-weight="700" fill="#f3f3f1">speech.cpp</text>
+  <text x="146" y="516" font-family="Inter, Arial, sans-serif" font-size="26" fill="#a6a7ab">Speech models, local tools and a C API</text>
+</svg>
