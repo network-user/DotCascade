@@ -110,6 +110,15 @@ def _sensitive_path(path: Path) -> bool:
     )
 
 
+def _sources_python() -> str:
+    """Генератор реплик грузит Silero через torch. Torch стоит в venv каскада, не в системном Python."""
+    root = REPO_ROOT / "out" / "bench" / "venvs" / "cascade"
+    for candidate in (root / "bin" / "python", root / "Scripts" / "python.exe"):
+        if candidate.is_file():
+            return str(candidate)
+    return sys.executable
+
+
 def _prepare_turns(source: Path, *, generate_default: bool) -> str | None:
     """Generate synthetic defaults only when the caller did not choose an input."""
     if source.is_file():
@@ -126,7 +135,7 @@ def _prepare_turns(source: Path, *, generate_default: bool) -> str | None:
         return f"Нет скрипта генерации реплик: {SOURCES_SCRIPT}"
     try:
         completed = subprocess.run(
-            [sys.executable, str(SOURCES_SCRIPT)],
+            [_sources_python(), str(SOURCES_SCRIPT)],
             cwd=str(REPO_ROOT),
             check=False,
         )

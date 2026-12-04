@@ -5,17 +5,19 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import tempfile
 import threading
 import unittest
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 import server
 from bench.adapters.qwen3_omni_cpu import _arguments
 from bench.catalog import CPU_ARTICLE_RUNS, GPU_ARTICLE_RUNS, load_catalog, order_runs, runs_for
-from bench.cpu_prepare import Stack, ensure_servers, ggml_flags
+from bench.cpu_prepare import Stack, _download_until, ensure_servers, ggml_flags
 from bench.journal import Journal
 from bench.runner import BenchError, _reply_text, _run_process, _torch_device, execute, list_turns, run_cell
 from bench.commands import moshi_argv, personaplex_argv, talk_argv
@@ -322,7 +324,7 @@ class TranscriptTests(unittest.TestCase):
     def test_ensure_servers_starts_a_pending_stack_once(self) -> None:
         calls: list[tuple] = []
         stack = Stack()
-        stack.pending = ("board", None, None, None, {}, [])
+        stack.pending = ("board", None, None, None, [])
         previous = cpu_prepare._ACTIVE_STACK
         original = cpu_prepare._launch_servers
         cpu_prepare._ACTIVE_STACK = stack
@@ -335,6 +337,74 @@ class TranscriptTests(unittest.TestCase):
             cpu_prepare._ACTIVE_STACK = previous
         self.assertEqual(len(calls), 1)
         self.assertIsNone(stack.pending)
+
+    def test_qwen_download_resumes_from_the_part_file(self) -> None:
+        payload = b"0123456789abcdef"
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args) -> None:
+                return
+
+            def do_GET(self) -> None:
+                header = self.headers.get("Range")
+                if header:
+                    start = int(header.split("=", 1)[1].split("-", 1)[0])
+                    body = payload[start:]
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{len(payload) - 1}/{len(payload)}")
+                else:
+                    body = payload[:4]
+                    self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server_http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server_http.serve_forever, daemon=True)
+        thread.start()
+        host, port = server_http.server_address
+
+        def stop() -> None:
+            server_http.shutdown()
+            thread.join(timeout=2)
+            server_http.server_close()
+
+        self.addCleanup(stop)
+        with tempfile.TemporaryDirectory() as tmp:
+            part = Path(tmp) / "Qwen3-4B-Q4_K_M.gguf.part"
+            _download_until(
+                f"http://{host}:{port}/model",
+                part,
+                len(payload),
+                time.monotonic() + 10,
+            )
+            self.assertEqual(part.read_bytes(), payload)
+
+    def test_servers_claim_ports_at_launch(self) -> None:
+        stack = Stack()
+        notes: list[str] = []
+        previous = os.environ.get("BENCH_PAGE_URL")
+
+        def claim(names: tuple[str, ...]) -> dict[str, int]:
+            return {"speech": 11, "llama": 22, "page": 33}
+
+        class Board:
+            def update(self, *args: object) -> None:
+                return
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(cpu_prepare, "LOG_DIR", Path(tmp)), \
+                patch.object(cpu_prepare, "_available_ports", claim), \
+                patch.object(cpu_prepare, "_start_llama", lambda *args: None), \
+                patch.object(cpu_prepare, "_start_speech", lambda *args: None), \
+                patch.object(cpu_prepare, "_start_page", lambda *args: None):
+            cpu_prepare._launch_servers(Board(), stack, Path("speech"), Path("llama"), None, notes)
+        self.assertEqual(stack.endpoints["page"], "http://127.0.0.1:33")
+        self.assertEqual(os.environ.get("BENCH_PAGE_URL"), "http://127.0.0.1:33")
+        if previous is None:
+            os.environ.pop("BENCH_PAGE_URL", None)
+        else:
+            os.environ["BENCH_PAGE_URL"] = previous
 
 
 if __name__ == "__main__":

@@ -71,9 +71,10 @@ class Stack:
         self._procs: list[tuple[str, subprocess.Popen[bytes]]] = []
         self._logs: list[object] = []
         self.endpoints: dict[str, str] = {}
-        # (board, speech, llama, page_python, ports, notes). На Vulkan заполняется,
+        # (board, speech, llama, page_python, notes). На Vulkan заполняется,
         # пока серверы нельзя сажать на карту рядом с Haru и Qwen3-Omni.
-        self.pending: tuple[object, Path | None, Path | None, Path | None, dict[str, int], list[str]] | None = None
+        # Порты выбираются в момент старта: заранее занятый ephemeral-порт за часы загрузок успевает уйти.
+        self.pending: tuple[object, Path | None, Path | None, Path | None, list[str]] | None = None
 
     def spawn(
         self,
@@ -139,14 +140,6 @@ def prepare(board, log_dir: Path | None = None) -> Stack:
     MODELS.mkdir(parents=True, exist_ok=True)
     os.environ["SPEECH_MODEL_DIR"] = str(MODELS)
     stack = Stack()
-    ports = _available_ports(("speech", "llama", "page"))
-    endpoints = {
-        "speech": f"http://127.0.0.1:{ports['speech']}",
-        "llama": f"http://127.0.0.1:{ports['llama']}/v1",
-        "page": f"http://127.0.0.1:{ports['page']}",
-    }
-    stack.endpoints = endpoints
-    os.environ["BENCH_PAGE_URL"] = endpoints["page"]
     notes: list[str] = []
     _step(board, "ggml", lambda: _ensure_ggml(), notes)
     speech = _step(board, "speech-build", _ensure_speech, notes)
@@ -163,7 +156,7 @@ def prepare(board, log_dir: Path | None = None) -> Stack:
     # Каскад в статье последний, поэтому на Vulkan серверы ждут его.
     global _ACTIVE_STACK
     if accel == "vulkan":
-        stack.pending = (board, speech, llama, page_python, ports, notes)
+        stack.pending = (board, speech, llama, page_python, notes)
         board.update(
             "servers",
             "pending",
@@ -171,7 +164,7 @@ def prepare(board, log_dir: Path | None = None) -> Stack:
         )
         print("cpu-prepare: GPU servers wait until the first cascade", file=sys.stderr)
     else:
-        _launch_servers(board, stack, speech, llama, page_python, ports, notes)
+        _launch_servers(board, stack, speech, llama, page_python, notes)
     _ACTIVE_STACK = stack
     # Диск смотрится перед ячейкой: к тому моменту отработавший Haru уже можно снять.
     qwen_id = _article_omni_id()
@@ -207,10 +200,10 @@ def ensure_servers() -> None:
     stack = _ACTIVE_STACK
     if stack is None or stack.pending is None:
         return
-    board, speech, llama, page_python, ports, notes = stack.pending
+    board, speech, llama, page_python, notes = stack.pending
     stack.pending = None
     print("cpu-prepare: servers before cascade", file=sys.stderr)
-    _launch_servers(board, stack, speech, llama, page_python, ports, notes)
+    _launch_servers(board, stack, speech, llama, page_python, notes)
 
 
 def _launch_servers(
@@ -219,15 +212,32 @@ def _launch_servers(
     speech: Path | None,
     llama: Path | None,
     page_python: Path | None,
-    ports: dict[str, int],
     notes: list[str],
 ) -> None:
-    if llama is not None:
-        _start_llama(board, stack, llama, ports["llama"], notes)
-    if speech is not None:
-        _start_speech(board, stack, speech, ports["speech"], notes)
-    if page_python is not None:
-        _start_page(board, stack, page_python, ports, notes)
+    """Поднимает серверы на свежих портах. Занятый порт пробует ещё два раза."""
+    if llama is None and speech is None and page_python is None:
+        return
+    for attempt in range(1, 4):
+        _stop_spawned(stack)
+        _reset_server_logs()
+        ports = _available_ports(("speech", "llama", "page"))
+        stack.endpoints = {
+            "speech": f"http://127.0.0.1:{ports['speech']}",
+            "llama": f"http://127.0.0.1:{ports['llama']}/v1",
+            "page": f"http://127.0.0.1:{ports['page']}",
+        }
+        os.environ["BENCH_PAGE_URL"] = stack.endpoints["page"]
+        if llama is not None:
+            _start_llama(board, stack, llama, ports["llama"], notes)
+        if speech is not None:
+            _start_speech(board, stack, speech, ports["speech"], notes)
+        if page_python is not None:
+            _start_page(board, stack, page_python, ports, notes)
+        if not _address_in_use("llama") and not _address_in_use("speech") and not _address_in_use("page"):
+            return
+        print(f"cpu-prepare: port already in use, attempt {attempt}", file=sys.stderr)
+    notes.append("servers: порт занят после трёх попыток")
+    board.update("servers", "error", notes[-1])
 
 
 def _step(board, stage: str, action, notes: list[str]):
@@ -243,6 +253,36 @@ def _step(board, stage: str, action, notes: list[str]):
         return None
     board.update(stage, "ok")
     return result
+
+
+def _stop_spawned(stack: Stack) -> None:
+    """Останавливает процессы этой попытки. Глобальный стек не сбрасывает: его ещё поднимут заново."""
+    for _, proc in list(stack._procs):
+        _stop_process(proc)
+    for handle in stack._logs:
+        handle.close()
+    stack._procs.clear()
+    stack._logs.clear()
+
+
+def _reset_server_logs() -> None:
+    """Новая попытка смотрит только свой лог, иначе старое «address already in use» повторяет перезапуск."""
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    for name in ("llama.log", "speech.log", "page.log"):
+        path = LOG_DIR / name
+        try:
+            path.write_bytes(b"")
+        except OSError:
+            pass
+
+
+def _address_in_use(name: str) -> bool:
+    log = LOG_DIR / f"{name}.log"
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")[-4000:].lower()
+    except OSError:
+        return False
+    return "address already in use" in text or "eaddrinuse" in text
 
 
 def _stop_process(proc: subprocess.Popen[bytes]) -> None:
@@ -359,30 +399,79 @@ def _ensure_qwen_gguf() -> Path:
             f"Qwen3-4B artifact already exists with an unexpected size at {dest}; "
             "it was preserved and must be inspected manually"
         )
-    part = dest.with_name(dest.name + f".{uuid.uuid4().hex}.part")
-    deadline = time.monotonic() + 6 * 60 * 60
-    try:
-        request = urllib.request.Request(QWEN_GGUF_URL, headers={"User-Agent": "DotCascade"})
-        with urllib.request.urlopen(request, timeout=120) as response, part.open("xb") as out:
+    part = dest.with_name(dest.name + ".part")
+    MODELS.mkdir(parents=True, exist_ok=True)
+    hash_retry = False
+    while True:
+        _download_until(QWEN_GGUF_URL, part, QWEN_GGUF_BYTES, time.monotonic() + 6 * 60 * 60)
+        if _sha256_file(part) == QWEN_GGUF_SHA256:
+            part.replace(dest)
+            return dest
+        part.unlink(missing_ok=True)
+        if hash_retry:
+            raise PrepareError(f"Qwen3-4B download at {part} has an unexpected SHA-256")
+        hash_retry = True
+        print("cpu-prepare: Qwen3-4B SHA-256 did not match, downloading again", file=sys.stderr)
+
+
+def _download_until(url: str, part: Path, expected: int, deadline: float, attempts: int = 8) -> None:
+    """Качает url в стабильный part. Обрыв сокета оставляет уже скачанные байты и продолжает с Range."""
+    for attempt in range(1, attempts + 1):
+        if time.monotonic() > deadline:
+            raise PrepareError(f"Download exceeded the time limit: {part}")
+        if part.is_file() and part.stat().st_size > expected:
+            part.unlink()
+        if part.is_file() and part.stat().st_size == expected:
+            return
+        try:
+            _stream_once(url, part, expected, deadline)
+        except PrepareError:
+            raise
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            if exc.code == 416 and part.is_file():
+                part.unlink()
+            else:
+                print(f"cpu-prepare: download HTTP {exc.code}, will resume {part.name}", file=sys.stderr)
+                time.sleep(min(5, attempt))
+        except Exception as exc:
+            print(f"cpu-prepare: download interrupted, will resume {part.name}: {exc}", file=sys.stderr)
+            time.sleep(min(5, attempt))
+    size = part.stat().st_size if part.is_file() else 0
+    raise PrepareError(f"Download at {part} has {size} bytes; expected {expected}")
+
+
+def _stream_once(url: str, part: Path, expected: int, deadline: float) -> None:
+    offset = part.stat().st_size if part.is_file() else 0
+    headers = {"User-Agent": "DotCascade"}
+    if offset:
+        headers["Range"] = f"bytes={offset}-"
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, timeout=120) as response:
+        status = int(getattr(response, "status", 0) or response.getcode())
+        if status == 206 and offset:
+            mode = "ab"
+            written = offset
+        elif status == 200:
+            mode = "wb"
+            written = 0
+        else:
+            raise PrepareError(f"Download returned HTTP {status} for {url}")
+        next_mark = ((written // (256 * 1024 * 1024)) + 1) * (256 * 1024 * 1024)
+        with part.open(mode) as out:
             while True:
                 if time.monotonic() > deadline:
-                    raise PrepareError(f"Qwen3-4B download exceeded 6 hours: {part}")
+                    raise PrepareError(f"Download exceeded the time limit: {part}")
                 chunk = response.read(1024 * 1024)
                 if not chunk:
                     break
                 out.write(chunk)
+                written += len(chunk)
+                if written >= next_mark:
+                    print(f"cpu-prepare: {part.name} {written}/{expected} bytes", file=sys.stderr)
+                    next_mark += 256 * 1024 * 1024
             out.flush()
             os.fsync(out.fileno())
-        if not part.is_file() or part.stat().st_size != QWEN_GGUF_BYTES:
-            size = part.stat().st_size if part.is_file() else 0
-            raise PrepareError(f"Qwen3-4B download at {part} has {size} bytes; expected {QWEN_GGUF_BYTES}")
-        if _sha256_file(part) != QWEN_GGUF_SHA256:
-            raise PrepareError(f"Qwen3-4B download at {part} has an unexpected SHA-256")
-        part.replace(dest)
-    except Exception:
-        part.unlink(missing_ok=True)
-        raise
-    return dest
 
 
 def _sha256_file(path: Path) -> str:

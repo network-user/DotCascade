@@ -46,7 +46,7 @@ if [[ "$cmd" == "run" ]]; then
         fi
         unset reply
     fi
-    if command -v apt-get >/dev/null 2>&1; then
+    collect_missing() {
         missing=()
         command -v cmake >/dev/null 2>&1 || missing+=(cmake)
         command -v g++ >/dev/null 2>&1 || missing+=(g++)
@@ -60,16 +60,37 @@ if [[ "$cmd" == "run" ]]; then
         if ! python3 -c "import venv" >/dev/null 2>&1; then
             missing+=(python3-venv)
         fi
-        if [[ ${#missing[@]} -gt 0 ]]; then
-            echo "Не хватает пакетов: ${missing[*]}"
-            install_cmd="export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y build-essential cmake git curl ffmpeg python3-venv python3-pip pkg-config libopus-dev"
-            if [[ "$(id -u)" -eq 0 ]]; then
-                bash -c "$install_cmd" || echo "apt could not install packages; preparation will record the missing dependency."
-            elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-                sudo -n bash -c "$install_cmd" || echo "apt could not install packages; preparation will record the missing dependency."
-            else
-                echo "От root: apt-get install -y build-essential cmake git curl ffmpeg python3-venv python3-pip pkg-config libopus-dev"
+        sndfile_ok=0
+        if ldconfig -p 2>/dev/null | grep -q 'libsndfile\.so\.1'; then
+            sndfile_ok=1
+        fi
+        for candidate in /usr/lib/x86_64-linux-gnu/libsndfile.so.1 /usr/lib/aarch64-linux-gnu/libsndfile.so.1 /usr/lib64/libsndfile.so.1; do
+            if [[ -e "$candidate" ]]; then
+                sndfile_ok=1
             fi
+        done
+        if [[ "$sndfile_ok" -eq 0 ]]; then
+            missing+=(libsndfile1)
+        fi
+    }
+    apt_packages="build-essential cmake git curl ffmpeg python3-venv python3-pip pkg-config libopus-dev libsndfile1"
+    collect_missing
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        echo "Не хватает пакетов: ${missing[*]}"
+        if command -v apt-get >/dev/null 2>&1; then
+            install_cmd="export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y ${apt_packages}"
+            if [[ "$(id -u)" -eq 0 ]]; then
+                bash -c "$install_cmd" || echo "apt could not install packages."
+            elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+                sudo -n bash -c "$install_cmd" || echo "apt could not install packages."
+            else
+                echo "От root: apt-get install -y ${apt_packages}"
+            fi
+        fi
+        collect_missing
+        if [[ ${#missing[@]} -gt 0 ]]; then
+            echo "cpu-demo: после установки всё ещё нет: ${missing[*]}" >&2
+            exit 1
         fi
     fi
     export BENCH_PREPARE=1

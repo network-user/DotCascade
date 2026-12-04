@@ -61,7 +61,7 @@ The profile is `gpu-4090`. On ten default lines it writes 140 rows:
 3. PersonaPlex, Moshi, Qwen2.5-Omni 3B and Freeze-Omni, the same skip rules as the CPU run. Freeze-Omni calls CUDA, so on this host it is a real cell rather than an expected failure.
 4. The four Silero cascades from the CPU run, then GigaAM v4 RNN-T with Qwen3-4B Q4 and the Qwen voice `uncle_fu`.
 
-llama.cpp and `speech serve` stay down until the first cascade cell. On a 24 GiB card they would otherwise sit in VRAM beside Haru and the 16 GiB Qwen3-Omni budget. The cascade then loads `qwen3-tts-1.7b:q6_k`, `qwen3-asr-0.6b` and `silero-vad` on the GPU, and llama.cpp loads Qwen3-4B Q4 with every layer on the GPU. The archive name is `gpu-4090-results.zip`. The script copies its own output to `out/bench/gpu-setup.log` after the token prompts, so the token itself is not written there.
+llama.cpp and `speech serve` stay down until the first cascade cell. On a 24 GiB card they would otherwise sit in VRAM beside Haru and the 16 GiB Qwen3-Omni budget. The cascade then loads `qwen3-tts-1.7b:q6_k`, `qwen3-asr-0.6b` and `silero-vad` on the GPU, and llama.cpp loads Qwen3-4B Q4 with every layer on the GPU. The archive name is `gpu-4090-results.zip`. The script copies its own output to `out/bench/gpu-setup.log` after the token prompts, so the token itself is not written there. It also installs `libsndfile1` and stops if cmake, ffmpeg, libopus, libsndfile or the Vulkan headers are still missing. The default Silero lines are synthesized by the cascade virtualenv, which has torch. The Qwen3-4B download resumes from `models/Qwen3-4B-Q4_K_M.gguf.part`. Server ports are chosen when llama and speech actually start.
 
 ## Results
 

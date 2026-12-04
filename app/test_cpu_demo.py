@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -333,6 +334,30 @@ class CpuDemoTests(unittest.TestCase):
         details = " ".join(detail for _, _, detail in updates)
         self.assertNotIn(token, details)
         self.assertIn("***", details)
+
+    def test_default_lines_use_the_cascade_python(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            python = root / "out" / "bench" / "venvs" / "cascade" / "bin" / "python"
+            python.parent.mkdir(parents=True)
+            python.write_text("", encoding="utf-8")
+            script = root / "make_sources.py"
+            script.write_text("", encoding="utf-8")
+            turns = root / "audio"
+            turns.mkdir()
+            seen: dict[str, list[str]] = {}
+
+            def fake_run(argv, cwd, check):
+                seen["argv"] = list(argv)
+                _wav(turns / "01.wav")
+                return subprocess.CompletedProcess(argv, 0)
+
+            with patch.object(cpu_demo, "REPO_ROOT", root), \
+                    patch.object(cpu_demo, "SOURCES_SCRIPT", script), \
+                    patch.object(cpu_demo.subprocess, "run", side_effect=fake_run):
+                problem = cpu_demo._prepare_turns(turns, generate_default=True)
+        self.assertIsNone(problem)
+        self.assertEqual(seen["argv"], [str(python), str(script)])
 
     def test_missing_audio_tools_stop_before_the_run(self) -> None:
         updates.clear()
