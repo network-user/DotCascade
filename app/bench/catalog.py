@@ -42,8 +42,9 @@ def load_catalog(path: Path | None = None) -> dict:
 
 
 # Прогон статьи на CPU. Сначала речь в речь, затем каскад.
-# Haru Q5/Q6 и голос Qwen остаются в матрице для GPU и сюда не входят.
+# haru-f16 — полный Haru-4B F16. Q5/Q6 и голос Qwen остаются для GPU.
 CPU_ARTICLE_RUNS = (
+    "haru-f16",
     "haru-q8",
     "haru-q4",
     "qwen3-omni-cpu",

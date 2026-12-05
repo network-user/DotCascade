@@ -79,6 +79,14 @@
       "voice": "qwen:uncle_fu"
     },
     {
+      "id": "haru-f16",
+      "kind": "haru",
+      "title": "Haru 4B F16, без квантования",
+      "profiles": ["local", "cpu-i5"],
+      "model": "haru-4b",
+      "max_seconds": 120
+    },
+    {
       "id": "haru-q4",
       "kind": "haru",
       "title": "Haru 4B Q4_K",

@@ -32,7 +32,7 @@ QWEN_GGUF_URL = (
 )
 QWEN_GGUF_BYTES = 2497280256
 QWEN_GGUF_SHA256 = "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
-SPEECH_PULL = ("haru-4b:q8_0", "haru-4b:q4_k", "qwen3-asr-0.6b", "silero-vad")
+SPEECH_PULL = ("haru-4b", "haru-4b:q8_0", "haru-4b:q4_k", "qwen3-asr-0.6b", "silero-vad")
 SPEECH_PULL_GPU = (
     "haru-4b:q8_0",
     "haru-4b:q6_k",

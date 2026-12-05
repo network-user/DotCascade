@@ -300,6 +300,10 @@ def _cpu_venv(
 
 # speech pull writes <owner>--<name>/<sha256>/<file>. The repository directory is shared by quantizations.
 _HARU_FILES = {
+    "haru-f16": (
+        "sakasegawa--Haru-4B-GGUF",
+        "ea6caae8deccbf58f9b87dd11f893b13dfb96510357393994be94ce4258cc489",
+    ),
     "haru-q8": (
         "sakasegawa--Haru-4B-GGUF",
         "c372a527e63ca4251429a48863535b8bca03ebd6f414bbf31f28a9d175349934",
