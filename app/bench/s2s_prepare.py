@@ -17,10 +17,14 @@ import tarfile
 from pathlib import Path
 
 from bench.cpu_prepare import (
+    HUB_FOR_TRANSFORMERS,
     MODELS,
     REPO_ROOT,
     THIRD_PARTY,
     TORCH_CPU_INDEX,
+    TORCH_VERSION,
+    TORCHAUDIO_VERSION,
+    TRANSFORMERS_VERSION,
     VENVS,
     PrepareError,
     _Skip,
@@ -60,8 +64,8 @@ _HUB = {
     "accelerate": "1.10.1",
 }
 _CPU_TORCH = {
-    "torch": "2.8.0",
-    "torchaudio": "2.8.0",
+    "torch": TORCH_VERSION,
+    "torchaudio": TORCHAUDIO_VERSION,
     "torch_index": TORCH_CPU_INDEX,
 }
 
@@ -153,14 +157,15 @@ def ensure_qwen25() -> Path:
         {
             **_CPU_TORCH,
             **_HUB,
-            "transformers": "5.2.0",
+            "huggingface_hub": HUB_FOR_TRANSFORMERS,
+            "transformers": TRANSFORMERS_VERSION,
             "soundfile": "0.13.1",
         },
         [
-            "transformers==5.2.0",
+            f"transformers=={TRANSFORMERS_VERSION}",
             "accelerate==1.10.1",
             "soundfile==0.13.1",
-            "huggingface_hub==0.34.4",
+            f"huggingface_hub=={HUB_FOR_TRANSFORMERS}",
         ],
         None,
     )
@@ -237,7 +242,13 @@ def _cpu_venv(name: str, marker: dict[str, str], packages: list[str], local_pack
     _pip(python, ["install", "pip==25.2"], timeout=600)
     _pip(
         python,
-        ["install", "torch==2.8.0", "torchaudio==2.8.0", "--index-url", index],
+        [
+            "install",
+            f"torch=={TORCH_VERSION}",
+            f"torchaudio=={TORCHAUDIO_VERSION}",
+            "--index-url",
+            index,
+        ],
         timeout=3600,
     )
     if packages:
@@ -247,7 +258,13 @@ def _cpu_venv(name: str, marker: dict[str, str], packages: list[str], local_pack
         _pip(python, ["install", str(local_package)], timeout=3600)
         _pip(
             python,
-            ["install", "torch==2.8.0", "torchaudio==2.8.0", "--index-url", index],
+            [
+                "install",
+                f"torch=={TORCH_VERSION}",
+                f"torchaudio=={TORCHAUDIO_VERSION}",
+                "--index-url",
+                index,
+            ],
             timeout=3600,
         )
     _write_marker(path, marker)

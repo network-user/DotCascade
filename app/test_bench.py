@@ -17,7 +17,14 @@ from unittest.mock import patch
 import server
 from bench.adapters.qwen3_omni_cpu import _arguments
 from bench.catalog import CPU_ARTICLE_RUNS, GPU_ARTICLE_RUNS, load_catalog, order_runs, runs_for
-from bench.cpu_prepare import Stack, _download_until, ensure_servers, ggml_flags
+from bench.cpu_prepare import (
+    TORCH_VERSION,
+    Stack,
+    _cascade_fingerprint,
+    _download_until,
+    ensure_servers,
+    ggml_flags,
+)
 from bench.journal import Journal
 from bench.runner import BenchError, _reply_text, _run_process, _torch_device, execute, list_turns, run_cell
 from bench.commands import moshi_argv, personaplex_argv, talk_argv
@@ -37,6 +44,14 @@ def _wav(path: Path) -> None:
 
 
 class CatalogTests(unittest.TestCase):
+    def test_cascade_pins_install_on_python_314(self) -> None:
+        fingerprint = _cascade_fingerprint()
+        self.assertEqual(fingerprint["torch"], TORCH_VERSION)
+        self.assertEqual(fingerprint["torch"], "2.9.0")
+        self.assertEqual(fingerprint["torchaudio"], "2.9.0")
+        self.assertIn("sentencepiece==0.2.1", fingerprint["gigaam_runtime"])
+        self.assertNotIn("onnx", fingerprint["gigaam_runtime"])
+
     def test_profiles_point_at_real_runs(self) -> None:
         catalog = load_catalog()
         self.assertIn("cpu-i5", catalog["profiles"])

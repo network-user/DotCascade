@@ -1,3 +1,5 @@
 # GigaAM 1.0.0, коммит с v4 и Multilingual-v2 от 2026-11-27.
 # Torch в этот список не входит: на этой машине он уже стоит, а extra [torch] его переустановит.
+# Прогон ставит эту строку с --no-deps. onnx==1.19.* и onnxruntime==1.23.* из pyproject
+# не имеют колёс CPython 3.14, а статья грузит torch-чекпоинты, не ONNX.
 gigaam @ git+https://github.com/salute-developers/GigaAM.git@e9bbf2e773eedd217c6f0d3b89b9728c41332b7d

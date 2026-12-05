@@ -44,14 +44,35 @@ SPEECH_PULL_GPU = (
 )
 TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 TORCH_CU128_INDEX = "https://download.pytorch.org/whl/cu128"
+# Torch 2.8.0 CPU wheels stop at CPython 3.13. Ubuntu 26.04 ships 3.14, and pip
+# on that interpreter only offers 2.9.0+cpu and newer. 2.9.0 still installs on
+# 3.10 through 3.13, so Ubuntu 22.04 and 24.04 keep the same pin.
+TORCH_VERSION = "2.9.0"
+TORCHAUDIO_VERSION = "2.9.0"
+# transformers 5.2.0 requires tokenizers<=0.23.0, and those wheels stop before
+# CPython 3.14. 5.16.0 accepts tokenizers 0.23.3, which publishes a 3.14 wheel,
+# and still provides Qwen2.5-Omni and Qwen3-Omni.
+TRANSFORMERS_VERSION = "5.16.0"
+HUB_FOR_TRANSFORMERS = "1.5.0"
+# GigaAM 1.0.0 pins onnx==1.19.* and onnxruntime==1.23.*. Neither publishes a
+# CPython 3.14 wheel. The article loads the torch checkpoints, so those two
+# packages are not installed into the cascade venv.
+_GIGAAM_RUNTIME = (
+    "hydra-core==1.3.*",
+    "numpy==2.*",
+    "omegaconf==2.3.*",
+    "soundfile==0.13.1",
+    "sentencepiece==0.2.1",
+    "tqdm",
+)
 _OMNI_VENV_MARKER = {
     "pip": "25.2",
-    "torch": "2.8.0",
-    "transformers": "5.2.0",
+    "torch": TORCH_VERSION,
+    "transformers": TRANSFORMERS_VERSION,
     "qwen-omni-utils": "0.0.9",
     "accelerate": "1.10.1",
     "soundfile": "0.13.1",
-    "huggingface_hub": "0.34.4",
+    "huggingface_hub": HUB_FOR_TRANSFORMERS,
     "torch_index": TORCH_CPU_INDEX,
 }
 
@@ -500,9 +521,10 @@ def _cascade_fingerprint() -> dict[str, str]:
     return {
         "requirements_sha256": hashlib.sha256(requirements.read_bytes()).hexdigest(),
         "pip": "25.2",
-        "torch": "2.8.0",
-        "torchaudio": "2.8.0",
+        "torch": TORCH_VERSION,
+        "torchaudio": TORCHAUDIO_VERSION,
         "torch_index": TORCH_CPU_INDEX,
+        "gigaam_runtime": " ".join(_GIGAAM_RUNTIME),
     }
 
 
@@ -533,8 +555,23 @@ def _ensure_cascade_venv() -> Path:
         _snapshot_python_packages("cascade", python)
         return python
     _pip(python, ["install", "pip==25.2"], timeout=600)
-    _pip(python, ["install", "torch==2.8.0", "torchaudio==2.8.0", "--index-url", TORCH_CPU_INDEX], timeout=3600)
-    _pip(python, ["install", "-r", str(REPO_ROOT / "app" / "requirements.txt")], timeout=1800)
+    _pip(
+        python,
+        [
+            "install",
+            f"torch=={TORCH_VERSION}",
+            f"torchaudio=={TORCHAUDIO_VERSION}",
+            "--index-url",
+            TORCH_CPU_INDEX,
+        ],
+        timeout=3600,
+    )
+    _pip(
+        python,
+        ["install", "--no-deps", "-r", str(REPO_ROOT / "app" / "requirements.txt")],
+        timeout=1800,
+    )
+    _pip(python, ["install", *_GIGAAM_RUNTIME], timeout=1800)
     _write_marker(marker, expected)
     _snapshot_python_packages("cascade", python)
     return python
@@ -715,14 +752,14 @@ def _ensure_qwen3_omni(spec: dict) -> Path:
         _snapshot_python_packages(name, python)
     else:
         _pip(python, ["install", "pip==25.2"], timeout=600)
-        _pip(python, ["install", "torch==2.8.0", "--index-url", index], timeout=3600)
+        _pip(python, ["install", f"torch=={TORCH_VERSION}", "--index-url", index], timeout=3600)
         _pip(python, [
             "install",
-            "transformers==5.2.0",
+            f"transformers=={TRANSFORMERS_VERSION}",
             "qwen-omni-utils==0.0.9",
             "accelerate==1.10.1",
             "soundfile==0.13.1",
-            "huggingface_hub==0.34.4",
+            f"huggingface_hub=={HUB_FOR_TRANSFORMERS}",
         ], timeout=3600)
         _write_marker(marker, expected)
         _snapshot_python_packages(name, python)
