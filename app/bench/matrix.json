@@ -7,7 +7,7 @@
       "timeout_s": 600
     },
     "cpu-i5": {
-      "title": "Intel Core i5-14500, 64 ГБ, без видеокарты",
+      "title": "AMD Ryzen 9 7950X, 8 ядер, 64 ГБ, без видеокарты",
       "page": "http://127.0.0.1:8765",
       "speech_device": "cpu",
       "timeout_s": 1800

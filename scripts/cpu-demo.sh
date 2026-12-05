@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Один CPU-прогон статьи после git clone.
+# Машина: Ubuntu 22.04 или 24.04, 8 ядер, 64 ГБ RAM, 200 ГБ NVMe, без видеокарты.
+# Линейка Timeweb: AMD Ryzen 9 до 5.5 ГГц (7950X). Профиль в матрице остаётся cpu-i5.
+# Qwen3-Omni на 64 ГБ не скачивается. Не запускать scripts/gpu-demo.sh.
 # На терминале спрашивает токен бота, id чата и HF_TOKEN, если их ещё нет в окружении.
 # Пустой HF_TOKEN пропускает PersonaPlex, пустой Telegram оставляет отправку выключенной.
 # Собирает CPU stack, получает модели перед своей ячейкой, снимает уже отработавшие,
 # если на диске тесно, прогоняет все статьи и сохраняет архив.
 # status только печатает out/bench/status.json и ничего не качает.
-# Вызов: bash scripts/cpu-demo.sh [run|status]
+# Вызов из корня, внутри tmux: bash scripts/cpu-demo.sh [run|status]
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
