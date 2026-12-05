@@ -1,7 +1,8 @@
 """Одна команда демо-прогона cpu-i5 после клона. Сервер не арендует.
 
-Без --turns и без BENCH_TURNS прогон слышит kseniya и drama-3 и клеит два разговора.
-Явный вход оставляет только его. На CPU серверы поднимаются после записи обоих наборов.
+Без --turns и без BENCH_TURNS прогон слышит готовые заготовки kseniya и drama-3,
+который пишет на этой машине, и клеит два разговора. Пустую kseniya скрипт не
+синтезирует. Явный вход оставляет только его. На CPU серверы поднимаются после drama-3.
 
 Из каталога app:
     python -m bench.cpu_demo
@@ -22,7 +23,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from bench.article_sources import ArticleSourcesError, write_article_manifest
+from bench.article_sources import ArticleSourcesError, load_lines, write_article_manifest
 from bench.audio_inputs import AudioInputError, PreparedInputs, SUPPORTED_EXTENSIONS, prepare_inputs
 from bench.archive_send import pack_results
 from bench.catalog import CPU_ARTICLE_RUNS, load_catalog, runs_for
@@ -43,7 +44,6 @@ ARCHIVE_DIR = REPO_ROOT / "out" / "bench" / "archive"
 RUNS_DIR = Path(os.environ.get("BENCH_RUNS_DIR") or (REPO_ROOT / "out" / "bench" / "runs"))
 DEFAULT_CARD = REPO_ROOT / "app" / "bench" / "demo-card.json"
 DEFAULT_TURNS = REPO_ROOT / "out" / "bench" / "sources" / "kseniya"
-SOURCES_SCRIPT = REPO_ROOT / "app" / "bench" / "make_sources.py"
 DRAMA_SCRIPT = REPO_ROOT / "app" / "bench" / "make_drama_sources.py"
 PROFILE = "cpu-i5"
 ARTICLE_RUNS = CPU_ARTICLE_RUNS
@@ -119,51 +119,58 @@ def _sensitive_path(path: Path) -> bool:
     )
 
 
-def _sources_python() -> str:
-    """Генератор реплик грузит Silero через torch. Torch стоит в venv каскада, не в системном Python."""
-    root = REPO_ROOT / "out" / "bench" / "venvs" / "cascade"
-    for candidate in (root / "bin" / "python", root / "Scripts" / "python.exe"):
-        if candidate.is_file():
-            return str(candidate)
-    return sys.executable
-
-
 def _prepare_turns(source: Path, *, generate_default: bool) -> str | None:
-    """Generate synthetic defaults only when the caller did not choose an input."""
+    """Принимает уже лежащий файл или каталог. Пустой каталог не синтезирует."""
+    del generate_default
     if source.is_file():
         if source.name.lower() == "manifest.json" or source.suffix.lower() in SUPPORTED_EXTENSIONS:
             return None
         return f"Неподдерживаемый тип входного файла: {source.suffix}"
     if source.is_dir() and ((source / "manifest.json").is_file() or _has_supported_audio(source)):
         return None
-    if not generate_default:
-        if not source.exists():
-            return f"Не найден аудиовход: {source}"
-        return f"В {source} нет поддерживаемых аудиофайлов"
-    if not SOURCES_SCRIPT.is_file():
-        return f"Нет скрипта генерации реплик: {SOURCES_SCRIPT}"
+    if not source.exists():
+        return f"Не найден аудиовход: {source}"
+    return f"В {source} нет поддерживаемых аудиофайлов"
+
+
+def _prepared_kseniya_problem() -> str | None:
+    """Штатный прогон слышит уже лежащие заготовки. make_sources.py их не подменяет."""
+    folder = DEFAULT_TURNS
+    missing: list[str] = []
     try:
-        completed = subprocess.run(
-            [_sources_python(), str(SOURCES_SCRIPT)],
-            cwd=str(REPO_ROOT),
-            check=False,
-        )
-    except OSError as exc:
-        return f"Не запустился make_sources.py: {exc}"
-    if completed.returncode != 0:
-        return f"make_sources.py завершился с кодом {completed.returncode}"
-    if source.is_dir() and _has_supported_audio(source):
+        lines = load_lines()
+    except ArticleSourcesError as exc:
+        return str(exc)
+    for line_id, _text in lines:
+        wav = folder / f"{line_id}.wav"
+        txt = wav.with_suffix(".txt")
+        try:
+            wav_ok = wav.is_file() and wav.stat().st_size > 44
+        except OSError:
+            wav_ok = False
+        try:
+            txt_ok = txt.is_file() and bool(txt.read_text(encoding="utf-8").strip())
+        except OSError:
+            txt_ok = False
+        if not wav_ok or not txt_ok:
+            missing.append(line_id)
+    if not missing:
         return None
-    return f"Генератор не создал аудио в {source}"
+    shown = ", ".join(missing)
+    return (
+        f"Нет заготовок kseniya ({shown}). "
+        f"Скопируй подготовленные wav и txt в {folder}. "
+        "Прогон их не синтезирует заново."
+    )
 
 
 def _prepare_article_sources() -> str | None:
-    """Пишет kseniya, если её ещё нет, затем drama-3 и article.json.
+    """Требует готовые wav и txt kseniya, затем пишет drama-3 и article.json.
 
-    Вызов идёт до серверов. Папку kseniya с уже лежащими wav скрипт не пересинтезирует.
-    Ошибка второго набора останавливает штатный прогон, а не подменяет его одной беседой.
+    Вызов идёт до серверов. Уже лежащие файлы обоих наборов не пересинтезируются.
+    Неполная kseniya останавливает штатный прогон до второго голоса.
     """
-    problem = _prepare_turns(DEFAULT_TURNS, generate_default=True)
+    problem = _prepared_kseniya_problem()
     if problem:
         return problem
     if not DRAMA_SCRIPT.is_file():
@@ -481,6 +488,8 @@ def _run(
         except BenchError as exc:
             problem = str(exc)
             board.update("card", "error", problem)
+    if problem is None and generate_default:
+        problem = _prepared_kseniya_problem()
     if problem is not None:
         failure = problem
         board.update("sources", "error", problem)

@@ -104,6 +104,12 @@ def _audio_env(directory: Path) -> dict[str, str]:
     }
 
 
+def _fill_set(folder: Path) -> None:
+    for line_id, text in load_lines():
+        _wav(folder / f"{line_id}.wav")
+        (folder / f"{line_id}.txt").write_text(text + "\n", encoding="utf-8")
+
+
 def _scenario(root: Path) -> tuple[Path, Path]:
     turns = root / "turns"
     turns.mkdir()
@@ -389,29 +395,14 @@ class CpuDemoTests(unittest.TestCase):
         self.assertIn("Код выхода -9", text)
         self.assertNotIn("Ответ:", text)
 
-    def test_default_lines_use_the_cascade_python(self) -> None:
+    def test_empty_folder_is_not_synthesized(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            python = root / "out" / "bench" / "venvs" / "cascade" / "bin" / "python"
-            python.parent.mkdir(parents=True)
-            python.write_text("", encoding="utf-8")
-            script = root / "make_sources.py"
-            script.write_text("", encoding="utf-8")
-            turns = root / "audio"
+            turns = Path(tmp) / "audio"
             turns.mkdir()
-            seen: dict[str, list[str]] = {}
-
-            def fake_run(argv, cwd, check):
-                seen["argv"] = list(argv)
-                _wav(turns / "01.wav")
-                return subprocess.CompletedProcess(argv, 0)
-
-            with patch.object(cpu_demo, "REPO_ROOT", root), \
-                    patch.object(cpu_demo, "SOURCES_SCRIPT", script), \
-                    patch.object(cpu_demo.subprocess, "run", side_effect=fake_run):
+            with patch.object(cpu_demo.subprocess, "run") as run:
                 problem = cpu_demo._prepare_turns(turns, generate_default=True)
-        self.assertIsNone(problem)
-        self.assertEqual(seen["argv"], [str(python), str(script)])
+        run.assert_not_called()
+        self.assertIn("нет поддерживаемых аудиофайлов", problem or "")
 
     def test_missing_audio_tools_stop_before_the_run(self) -> None:
         updates.clear()
@@ -436,18 +427,14 @@ class CpuDemoTests(unittest.TestCase):
             root = Path(tmp)
             sources = root / "sources"
             kseniya = sources / "kseniya"
-            kseniya.mkdir(parents=True)
+            _fill_set(kseniya)
+            prepared_wav = (kseniya / "01.wav").read_bytes()
             (sources / "manifest.json").write_text("[]", encoding="utf-8")
             _card = root / "card.json"
             _card.write_text(
                 json.dumps({"name": "Миша", "facts": "Любит динозавров.", "gift": "конструктор"}, ensure_ascii=False),
                 encoding="utf-8",
             )
-
-            def fill(folder: Path) -> None:
-                for line_id, text in load_lines():
-                    _wav(folder / f"{line_id}.wav")
-                    (folder / f"{line_id}.txt").write_text(text + "\n", encoding="utf-8")
 
             def fake_prepare(board, log_dir=None, start_servers=True):
                 calls.append(("prepare", start_servers))
@@ -456,17 +443,12 @@ class CpuDemoTests(unittest.TestCase):
                 stack.close = lambda: calls.append(("close",))
                 return stack
 
-            def fake_turns(source, generate_default):
-                calls.append(("kseniya", generate_default))
-                fill(source)
-                return None
-
             real_run = cpu_demo.subprocess.run
 
             def fake_run(argv, cwd=None, check=False, **kwargs):
                 if argv and Path(str(argv[1] if len(argv) > 1 else "")).name == "make_drama_sources.py":
                     calls.append(("drama",))
-                    fill(cpu_demo.DEFAULT_TURNS.parent / "drama-3")
+                    _fill_set(cpu_demo.DEFAULT_TURNS.parent / "drama-3")
                     return subprocess.CompletedProcess(argv, 0)
                 return real_run(argv, cwd=cwd, check=check, **kwargs)
 
@@ -493,17 +475,17 @@ class CpuDemoTests(unittest.TestCase):
                     patch.object(cpu_demo, "from_env", return_value=None), \
                     patch.object(cpu_demo, "notify"), \
                     patch.object(cpu_demo, "send_file"), \
-                    patch.object(cpu_demo, "_prepare_turns", side_effect=fake_turns), \
                     patch.object(cpu_demo.subprocess, "run", side_effect=fake_run), \
                     patch.object(cpu_demo.cpu_prepare, "prepare", side_effect=fake_prepare), \
                     patch.object(cpu_demo.cpu_prepare, "ensure_servers", side_effect=fake_servers), \
                     patch.object(cpu_demo, "execute", side_effect=fake_execute), \
                     patch.dict(os.environ, env):
                 code = cpu_demo.main(["run", "--card", str(_card)])
+                self.assertEqual((kseniya / "01.wav").read_bytes(), prepared_wav)
         self.assertEqual(code, 0)
         self.assertEqual(
             [item[0] for item in calls if item[0] != "close"],
-            ["prepare", "kseniya", "drama", "servers", "execute"],
+            ["prepare", "drama", "servers", "execute"],
         )
         self.assertEqual(calls[0], ("prepare", False))
 
@@ -513,7 +495,7 @@ class CpuDemoTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             kseniya = root / "sources" / "kseniya"
-            kseniya.mkdir(parents=True)
+            _fill_set(kseniya)
             card = root / "card.json"
             card.write_text('{"name":"Миша","facts":"Любит динозавров.","gift":"конструктор"}', encoding="utf-8")
 
@@ -523,10 +505,6 @@ class CpuDemoTests(unittest.TestCase):
                 stack.launch_after_sources = not start_servers
                 stack.close = lambda: None
                 return stack
-
-            def fake_turns(source, generate_default):
-                calls.append("kseniya")
-                return None
 
             real_run = cpu_demo.subprocess.run
 
@@ -542,7 +520,6 @@ class CpuDemoTests(unittest.TestCase):
                     patch.object(cpu_demo, "RUNS_DIR", root / "runs"), \
                     patch.object(cpu_demo, "DEFAULT_TURNS", kseniya), \
                     patch.object(cpu_demo, "from_env", return_value=None), \
-                    patch.object(cpu_demo, "_prepare_turns", side_effect=fake_turns), \
                     patch.object(cpu_demo.subprocess, "run", side_effect=fake_run), \
                     patch.object(cpu_demo.cpu_prepare, "prepare", side_effect=fake_prepare), \
                     patch.object(cpu_demo.cpu_prepare, "ensure_servers", side_effect=lambda: calls.append("servers")), \
@@ -550,7 +527,38 @@ class CpuDemoTests(unittest.TestCase):
                     patch.dict(os.environ, env):
                 code = cpu_demo.main(["run", "--card", str(card)])
         self.assertEqual(code, 2)
-        self.assertEqual(calls, ["prepare:False", "kseniya", "drama"])
+        self.assertEqual(calls, ["prepare:False", "drama"])
+
+    def test_missing_kseniya_stops_before_prepare_and_drama(self) -> None:
+        updates.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kseniya = root / "sources" / "kseniya"
+            kseniya.mkdir(parents=True)
+            _fill_set(kseniya)
+            (kseniya / "04.wav").unlink()
+            card = root / "card.json"
+            card.write_text('{"name":"Миша","facts":"Любит динозавров.","gift":"конструктор"}', encoding="utf-8")
+            env = _audio_env(root / "tools")
+            env["BENCH_PREPARE"] = "1"
+            with patch.object(cpu_demo, "StatusBoard", _Board), \
+                    patch.object(cpu_demo, "RUNS_DIR", root / "runs"), \
+                    patch.object(cpu_demo, "DEFAULT_TURNS", kseniya), \
+                    patch.object(cpu_demo, "from_env", return_value=None), \
+                    patch.object(cpu_demo.cpu_prepare, "prepare") as prepare, \
+                    patch.object(cpu_demo.subprocess, "run") as run, \
+                    patch.object(cpu_demo, "execute") as execute, \
+                    patch.dict(os.environ, env):
+                code = cpu_demo.main(["run", "--card", str(card)])
+        self.assertEqual(code, 2)
+        prepare.assert_not_called()
+        execute.assert_not_called()
+        launched = " ".join(str(part) for call in run.call_args_list for part in (call.args[0] if call.args else []))
+        self.assertNotIn("make_drama_sources.py", launched)
+        self.assertNotIn("make_sources.py", launched)
+        details = " ".join(detail for stage, state, detail in updates if stage == "sources" and state == "error")
+        self.assertIn("04", details)
+        self.assertIn("не синтезирует", details)
 
     def test_default_turns_are_kseniya(self) -> None:
         self.assertEqual(cpu_demo.DEFAULT_TURNS.name, "kseniya")
