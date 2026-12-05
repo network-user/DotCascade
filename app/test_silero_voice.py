@@ -62,9 +62,11 @@ class SileroProsodyTests(unittest.TestCase):
             else:
                 os.environ["DOTMOROZ_TTS"] = previous
         self.assertEqual(
-            ids[:5],
-            ["silero:eugene", "silero:aidar", "silero:kseniya", "silero:baya", "silero:xenia"],
+            ids[:3],
+            ["silero:eugene", "silero:aidar", "qwen:uncle_fu"],
         )
+        self.assertNotIn("silero:kseniya", ids)
+        self.assertNotIn("qwen:serena", ids)
 
     def test_speech_sse_round_trip(self) -> None:
         pcm = (b"\x01\x00" * 100) + (b"\x02\x00" * 10)

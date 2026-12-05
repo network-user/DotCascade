@@ -13,7 +13,8 @@ import urllib.request
 import uuid
 
 BASE_URL = os.environ.get("DOTCASCADE_SPEECH_BASE", "http://127.0.0.1:8091")
-TIMEOUT_SECONDS = 300
+# На CPU ответ ASR или синтеза может идти несколько минут. Звонок ждёт его целиком.
+TIMEOUT_SECONDS = 900
 
 DEFAULT_VOICE = "uncle_fu"
 # Группы в форме звонка. Ответы в реальном времени говорит Silero v5 на процессоре.
@@ -44,23 +45,22 @@ def _qwen(speaker: str, gloss: str, native: str) -> dict[str, str]:
         "speaker": speaker,
     }
 
-# Порядок Qwen как на вкладке «Сказать»: язык тембра по-русски, внутри языка как в модели.
+# В звонке только мужские голоса. Евгений и дядя Фу ближе всего к низкому деду.
+# Женские дикторы Silero остаются в пакете: ими записан вход статьи, не ответ.
 VOICES = (
-    _silero("eugene", "Евгений", "Основной голос ответов. Русский мужской, Silero v5, на процессоре."),
-    _silero("aidar", "Айдар", "Русский мужской, Silero v5, на процессоре."),
-    _silero("kseniya", "Ксения", "Русский женский, Silero v5, на процессоре."),
-    _silero("baya", "Бая", "Другой русский женский, Silero v5, на процессоре."),
-    _silero("xenia", "Ксения вторая", "Ещё один русский женский, Silero v5, на процессоре."),
+    _silero(
+        "eugene",
+        "Евгений",
+        "Основной голос ответов. Низкий русский мужской, ближе всего к Деду Морозу. Silero v5, на процессоре.",
+    ),
+    _silero("aidar", "Айдар", "Другой русский мужской, Silero v5, на процессоре."),
+    _qwen("uncle_fu", "низкий взрослый мужской", "китайский"),
     _qwen("aiden", "солнечный американский мужской", "английский"),
     _qwen("ryan", "энергичный мужской", "английский"),
     _qwen("dylan", "молодой пекинский мужской", "китайский"),
     _qwen("eric", "живой чэндуский мужской", "китайский"),
-    _qwen("serena", "тёплый молодой женский", "китайский"),
-    _qwen("uncle_fu", "низкий взрослый мужской", "китайский"),
-    _qwen("vivian", "яркий молодой женский", "китайский"),
-    _qwen("sohee", "тёплый корейский женский", "корейский"),
-    _qwen("ono_anna", "игривый японский женский", "японский"),
 )
+_FEMALE_SPEAKERS = {"kseniya", "baya", "xenia", "serena", "vivian", "sohee", "ono_anna"}
 _VOICE_CACHE: tuple[float, list[dict[str, str]]] | None = None
 _VOICE_CACHE_SECONDS = 30
 # Одно зерно на все реплики Qwen: без него каждый ответ заново бросает тембр.
@@ -124,6 +124,9 @@ def _remote_qwen_voices() -> list[dict[str, str]]:
         if not isinstance(name, str) or not name.strip():
             continue
         name = name.strip()
+        gender = str(voice.get("gender") or "").strip().lower()
+        if gender in {"female", "woman"} or name.lower() in _FEMALE_SPEAKERS:
+            continue
         gloss = voice.get("description") or voice.get("gender") or "голос модели"
         rows.append({
             "id": f"qwen:{name}",

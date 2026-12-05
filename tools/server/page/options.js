@@ -152,9 +152,12 @@ export class OptionForm {
       select.append(new Option('Голоса пока нет', ''));
       select.disabled = true;
     }
+    const female = new Set(['serena', 'vivian', 'sohee', 'ono_anna', 'kseniya', 'baya', 'xenia']);
     const groups = new Map();
     for (const choice of option.choices) {
-      const language = voices.get(choice)?.language ?? '';
+      const voice = voices.get(choice);
+      if (female.has(choice) || voice?.gender === 'female') continue;
+      const language = voice?.language ?? '';
       if (!groups.has(language)) groups.set(language, []);
       groups.get(language).push(choice);
     }
@@ -180,9 +183,18 @@ export class OptionForm {
       this.#showFieldsForVoice(select.value);
       if (event.isTrusted) this.#voiceChosen = true;
     });
-    if (option.choices.includes(option.default)) select.value = option.default;
+    const present = new Set([...select.options].map((item) => item.value));
+    if (!present.size && option.choices.length) {
+      select.append(new Option('Мужского голоса нет', ''));
+      select.disabled = true;
+    } else if (present.has(option.default)) {
+      select.value = option.default;
+    } else if (present.has('uncle_fu')) {
+      select.value = 'uncle_fu';
+    }
     // A voice the server was started with is kept as one the user chose, which the text's language does not replace.
-    this.#voiceChosen = option.server === true;
+    // A female default is not in the list, so it does not count as that choice.
+    this.#voiceChosen = option.server === true && present.has(option.default);
     describe();
     this.voices = voices;
     // The call's catalog names the same speakers. Use those labels here, so the two tabs read alike.
