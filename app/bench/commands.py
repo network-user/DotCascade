@@ -37,13 +37,17 @@ def talk_argv(
 
     Память Haru живёт внутри одного запуска. Предыдущие реплики сюда не переносятся.
     --max-seconds держит короткий KV: это одна фраза, не часовой разговор.
+    Карточка написана по-русски. Haru не принимает language=auto вместе с полями карточки.
     """
+    language = str(card.get("language") or "ru").strip() or "ru"
     return [
         speech,
         "talk",
         model,
         "--device",
         device,
+        "--language",
+        language,
         "--max-seconds",
         str(max_seconds),
         "--persona",

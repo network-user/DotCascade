@@ -125,6 +125,7 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("--device", talk)
         self.assertIn("cpu", talk)
         self.assertIn("--speak-first=false", talk)
+        self.assertEqual(talk[talk.index("--language") + 1], "ru")
         self.assertIn("Миша", spoken)
         self.assertIn("конструктор", spoken)
         self.assertEqual(talk[-2:], [str(out), str(wav)])
