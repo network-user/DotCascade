@@ -75,3 +75,75 @@ llama.cpp and `speech serve` stay down until the first cascade cell. On a 24 GiB
 Rows include run and conversation IDs, model and turn, status, input/output text, elapsed time, RTFx, peak process RSS where Linux exposes it, input and output durations, input and output hashes, source format and codec, sample rate, channel count, VAD offsets, exit code, error type and log paths. `out/bench/status.json` shows progress for the latest run.
 
 No WER or subjective speech-quality score is inferred from generated text. Reference text is stored where supplied so article analysis can compare it later. Real recordings without reference transcripts remain usable for qualitative analysis and timing only.
+
+## Modal frontier benchmark
+
+`app/bench/modal_frontier.py` runs three pinned speech-to-speech models followed by the repository cascade. The speech-to-speech cells are Haru-122B-A10B-Preview NVFP4 and Qwen3-Omni-30B-A3B-Instruct on RTX PRO 6000, with Sophon-Realtime-4B-Flash on L4. Qwen uses up to 80 GiB of the 96 GiB GPU, with 96 GiB of host memory available for offload. The cascade uses GigaAM v4 RNN-T on CPU, Qwen3-4B Q4 through llama.cpp on CUDA, and Qwen3-TTS 1.7B Q6 `uncle_fu` through speech.cpp on CUDA. It uses the same prepared `kseniya` WAVs and character card as the CPU run.
+
+The requested GPU choices and rates from the run's price list are RTX PRO 6000 at $3.39/h, L4 at $0.74/h and T4 at $0.54/h. The report computes a GPU-only estimate from measured function runtime. It excludes CPU, memory, image-build and application-load time; check Modal Usage for the billed total. The selected resource profiles are 16 CPU cores and 64 GiB for Haru, eight CPU cores and 128 GiB for Qwen3-Omni, eight CPU cores and 64 GiB for Sophon, and eight CPU cores and 64 GiB for the cascade. The reports record the actual GPU name returned by `nvidia-smi`.
+
+Install and configure the local client once:
+
+```powershell
+uv sync --project app/bench/modal
+$env:PYTHONIOENCODING = "utf-8"
+uv run --project app/bench/modal modal setup
+```
+
+Run the full comparison serially:
+
+```powershell
+$env:PYTHONIOENCODING = "utf-8"
+uv run --project app/bench/modal modal run app/bench/modal_frontier.py `
+  --models all `
+  --turns out/bench/sources/kseniya `
+  --card app/bench/demo-card.json `
+  --out out/bench/runs
+```
+
+`--models` accepts `all`, one cell id or a comma-separated subset. The input folder must contain mono PCM16 24 kHz WAV files. Each WAV may have a `.txt` reference beside it. The entrypoint checks for a locally installed `speech.exe` and a fetched `qwen3-asr-0.6b` before any Modal invocation. Pass `--asr-executable <path>` or set `DOTCASCADE_SPEECH_EXE` when the executable is outside PATH and the standard speech.cpp install directory. After each GPU cell, local Qwen3-ASR transcribes every generated WAV and saves the text in `audio_validation.json` and `transcript.md`; a missing or empty transcript marks the cell `degraded`. This check measures intelligible words and signal level, not subjective voice quality.
+
+Inputs and the character card are uploaded to the Modal functions. Modal retains function inputs and outputs for up to seven days. Each model cache uses its own persistent Modal Volume, which stays in the account until deleted. The command uploads only the selected prepared audio, its text sidecars, the character card and the CPU system prompt needed by the cascade. It does not deploy an endpoint.
+
+Every run creates `out/bench/runs/<run_id>/`. The root contains `input_manifest.json`, `run.json` and `summary.md`. Each cell folder under `modal/<cell-id>/` contains `results.jsonl`, `results.csv`, `audio_validation.json`, `metrics.json`, `run.json`, `summary.md`, `transcript.md`, and generated WAV files under `audio/`. Source recordings are not copied into the results folder.
+
+The former standalone Haru-4B Modal workflow remains available below.
+
+## Legacy Modal Haru-4B GPU run
+
+`app/bench/modal_haru.py` runs the pinned official Haru-4B PyTorch implementation on a Modal CUDA GPU. This is separate from the `speech.cpp` Vulkan worker. The code and Python packages are pinned by `reference/haru/pyproject.toml` and `reference/haru/uv.lock`; `reference/haru/model_pin.py` pins the checkpoint revision and file hashes.
+
+Install the local Modal client with `uv sync --project app/bench/modal`. It includes Modal and proxy support. Modal installs Haru, PyTorch and CUDA Python packages in its remote image from `reference/haru/uv.lock` on the first run.
+
+Set up the local Modal CLI once from the repository root:
+
+```powershell
+$env:PYTHONIOENCODING = "utf-8"
+uv run --project app/bench/modal modal setup
+```
+
+Run one WAV first:
+
+```powershell
+$env:PYTHONIOENCODING = "utf-8"
+uv run --project app/bench/modal modal run app/bench/modal_haru.py `
+  --turns out/bench/sources/kseniya/01.wav `
+  --card app/bench/demo-card.json `
+  --gpu L4
+```
+
+Run all prepared Kseniya turns by passing the directory instead:
+
+```powershell
+$env:PYTHONIOENCODING = "utf-8"
+uv run --project app/bench/modal modal run app/bench/modal_haru.py `
+  --turns out/bench/sources/kseniya `
+  --card app/bench/demo-card.json `
+  --gpu L4
+```
+
+Inputs must be mono uncompressed PCM16 WAV files. A directory selects its top-level WAV files in filename order. A `.txt` beside a WAV supplies its reference text. The optional `--voice-reference` takes a mono PCM16 WAV recording of at least three seconds. The default GPU is L4; supported choices are L4, L40S, A10, A100, H100 and H200.
+
+The model weights are downloaded into the persistent Modal Volume `dotcascade-haru-model-cache` in the United States. The checkpoint is about 10.5 GB. The Volume remains in the Modal account until deleted. Modal Function inputs and outputs are retained for up to seven days. Payloads over 2 MiB and durable Volume or Image files are stored in the United States. The selected WAVs and character card are uploaded; an optional voice reference is uploaded too. Modal requires a valid payment method to run GPU functions. The current L4 list rate is about $0.74 per GPU-hour, with the allocated eight CPU cores and 32 GiB of memory billed separately. Check [Modal GPU requirements](https://modal.com/docs/guide/gpu), [Modal pricing](https://modal.com/pricing), [data retention](https://modal.com/docs/guide/security#data-privacy), and [data residency](https://modal.com/docs/guide/data-residency).
+
+Each run saves a unique local directory under `out/bench/modal-haru/<run_id>/` with `results.jsonl`, `results.csv`, `summary.md`, `transcript.md`, `input_manifest.json`, `metrics.json`, `run.json`, and generated reply WAV files under `audio/`. The source recordings are not copied into that directory. The command does not deploy a persistent endpoint.

@@ -5,8 +5,8 @@
 # Qwen3-Omni на 64 ГБ не скачивается. Не запускать scripts/gpu-demo.sh.
 # На терминале спрашивает токен бота, id чата и HF_TOKEN, если их ещё нет в окружении.
 # Пустой Telegram оставляет отправку выключенной.
-# Штатные ячейки: Haru Q8 и четыре каскада с голосом Qwen. F16, Q4, Qwen3-Omni,
-# PersonaPlex, Moshi, Qwen2.5-Omni и Freeze-Omni на cpu-i5 не запускаются.
+# The CPU profile includes three Haru variants, five other speech-to-speech models, and four cascades.
+# Existing resource preflights record unsupported Omni, PersonaPlex, Moshi, and Freeze-Omni cells.
 # Собирает CPU stack, получает модели перед своей ячейкой, снимает уже отработавшие,
 # если на диске тесно, прогоняет все статьи и сохраняет архив.
 # Без --turns берёт уже лежащие заготовки out/bench/sources/kseniya (wav и txt), десять реплик.

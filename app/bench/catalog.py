@@ -41,12 +41,18 @@ def load_catalog(path: Path | None = None) -> dict:
     return raw
 
 
-# Прогон статьи на CPU. Сначала Haru Q8, затем каскад.
-# F16 на CPU слишком медленный, Q4_K даёт нечисловой звук. Q5/Q6 остаются для GPU.
-# Qwen3-Omni, PersonaPlex, Moshi, Qwen2.5-Omni и Freeze-Omni на этом профиле не идут:
-# на 64 ГБ они пропускаются или падают до ответа. Каскад говорит Qwen uncle_fu.
+# CPU article profile includes the historical speech-to-speech candidates and four cascades.
+# Haru F16 is slow and Haru Q4 previously produced non-finite audio; both remain measurable cells.
+# Resource and dependency checks still record unsupported Omni, PersonaPlex, Moshi, and Freeze-Omni cells.
 CPU_ARTICLE_RUNS = (
+    "haru-f16",
     "haru-q8",
+    "haru-q4",
+    "qwen3-omni-cpu",
+    "personaplex",
+    "moshi-file",
+    "qwen25-omni-3b",
+    "freeze-omni",
     "cascade-gigaam-rnnt-qwen4b-ded",
     "cascade-gigaam-ctc-qwen4b-ded",
     "cascade-gigaam-multi-qwen4b-ded",
