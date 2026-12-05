@@ -129,6 +129,22 @@ class SpokenPolishTests(unittest.TestCase):
     def test_reply_stays_two_sentences(self) -> None:
         self.assertEqual("Раз. Два.", _polish_spoken("Раз. Два. Три.", []))
 
+    def test_repeated_statement_uses_the_childs_words(self) -> None:
+        messages = [
+            {"role": "assistant", "content": "Тогда давай познакомимся с твоей куклой!"},
+            {"role": "user", "content": "Я в садик хожу и принцесс рисую."},
+        ]
+        text = _polish_spoken("Тогда давай познакомимся с твоей куклой!", messages)
+        self.assertNotIn("куклой", text)
+        self.assertIn("садик", text)
+
+    def test_ded_moroz_leads_with_the_year_and_the_gift(self) -> None:
+        ded = (_PERSONA / "system.txt").read_text(encoding="utf-8")
+        self.assertIn("весь год", ded)
+        self.assertIn("родителей", ded)
+        self.assertIn("какой подарок", ded)
+        self.assertIn("не повторяй предыдущую свою реплику", ded.lower())
+
     def test_personas_forbid_a_repeated_question_and_catchphrase(self) -> None:
         ded = (_PERSONA / "system.txt").read_text(encoding="utf-8")
         girl = (_PERSONA / "presets" / "snegurochka.txt").read_text(encoding="utf-8")

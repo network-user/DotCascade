@@ -343,7 +343,11 @@ def fetch_models(provider: str, base_url: str, token: str | None) -> list[dict[s
     raise TextAgentError("Сервис не прислал ни одной модели")
 
 
-def complete(messages: list[dict[str, str]], route: Route) -> tuple[str, str | None]:
+def complete(
+    messages: list[dict[str, str]],
+    route: Route,
+    temperature: float = 0.35,
+) -> tuple[str, str | None]:
     """Один ответ chat/completions. Токен читается с диска и в Route не кладётся."""
     token = None
     model_name = route.model
@@ -363,7 +367,7 @@ def complete(messages: list[dict[str, str]], route: Route) -> tuple[str, str | N
         "model": model_name,
         "messages": messages,
         "max_tokens": 80,
-        "temperature": 0.35,
+        "temperature": temperature,
         "stream": False,
     }
     timeout = _LOCAL_CHAT_TIMEOUT if route.provider == "local" else _REMOTE_CHAT_TIMEOUT

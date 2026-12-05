@@ -126,14 +126,15 @@ def _preset(value: object) -> dict[str, str]:
 def _asr_prompt(session: dict) -> str:
     """Словарь для Qwen3-ASR: имя, подарок и слова из фактов, без инструкции."""
     words: list[str] = []
-    for piece in (session.get("name") or "", session.get("gift") or ""):
-        piece = piece.strip()
-        if piece and piece not in words:
-            words.append(piece)
-    for piece in re.split(r"[^\wёЁ-]+", session.get("facts") or ""):
+    blob = " ".join((
+        session.get("name") or "",
+        session.get("gift") or "",
+        session.get("facts") or "",
+    ))
+    for piece in re.split(r"[^\wёЁ-]+", blob):
         if len(piece) >= 3 and piece not in words:
             words.append(piece)
-    return "Vocabulary: " + ", ".join(words[:12]) + "."
+    return "Vocabulary: " + ", ".join(words[:24]) + "."
 
 def _calm_if_scared(user_text: str, name: str) -> str | None:
     """Испуг не отдаём модели: одна и та же спокойная фраза, без сказки и без вопросов."""

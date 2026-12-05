@@ -27,8 +27,12 @@ def answer(messages: list[dict[str, str]], route: Route | None = None) -> str:
         content = _drop_unfinished_tail(content)
 
     # Only content is spoken. The reasoning field is not read.
-    text = _cut_think(content)
-    text = _polish_spoken(text, messages)
+    raw = _cut_think(content)
+    text = _polish_spoken(raw, messages)
+    if _echoes(raw, messages):
+        second = _retry_spoken(payload_messages, messages, route, raw)
+        if second:
+            text = second
     if not text:
         raise LlmError("Модель вернула пустой ответ после вырезания рассуждений")
     return text
@@ -39,7 +43,7 @@ def _no_think(message: dict[str, str]) -> dict[str, str]:
     return patched
 
 def _polish_spoken(text: str, messages: list[dict[str, str]]) -> str:
-    """Одно или два предложения. Повтор вопроса и вторая присказка подряд снимаются."""
+    """Одно или два предложения. Повтор вопроса, повтор фразы и вторая присказка подряд снимаются."""
     previous = _last_assistant(messages)
     spoken = _strip_repeated_opener(text, previous)
     opener_removed = spoken != text
@@ -48,12 +52,17 @@ def _polish_spoken(text: str, messages: list[dict[str, str]]) -> str:
         if opener_removed and _sentences(text):
             return _fallback_line(previous)
         return ""
-    prior = _prior_questions(messages)
+    prior_questions = _prior_questions(messages)
+    prior_lines = _prior_spoken(messages)
     kept: list[str] = []
     dropped_question = False
+    dropped_statement = False
     for sentence in sentences:
-        if sentence.endswith("?") and any(_same_question(sentence, old) for old in prior):
+        if sentence.endswith("?") and any(_same_question(sentence, old) for old in prior_questions):
             dropped_question = True
+            continue
+        if any(_same_question(sentence, old) for old in prior_lines):
+            dropped_statement = True
             continue
         kept.append(sentence)
         if len(kept) == 2:
@@ -61,11 +70,77 @@ def _polish_spoken(text: str, messages: list[dict[str, str]]) -> str:
     result = " ".join(kept).strip()
     if result:
         return result
-    if dropped_question or opener_removed:
+    if dropped_statement and not dropped_question:
+        grounded = _grounded_line(messages)
+        if grounded:
+            return grounded
+    if dropped_question or dropped_statement or opener_removed:
         # An empty line is not spoken: the server would fail the turn.
         # What remains is a repeated question, so a short reply stands in.
         return _fallback_line(previous)
     return ""
+
+
+def _echoes(text: str, messages: list[dict[str, str]]) -> bool:
+    """Черновик повторяет уже сказанную фразу. Тогда имеет смысл спросить модель ещё раз."""
+    prior = _prior_spoken(messages)
+    if not prior:
+        return False
+    return any(
+        any(_same_question(sentence, old) for old in prior)
+        for sentence in _sentences(text)
+    )
+
+
+def _retry_spoken(
+    payload: list[dict[str, str]],
+    messages: list[dict[str, str]],
+    route: Route,
+    rejected: str,
+) -> str:
+    """Второй запрос, если первый скопировал прошлую реплику. Один раз, без новой петли."""
+    note = (
+        "Черновик произносить нельзя, он повторяет уже сказанное: "
+        + " ".join(rejected.split())
+        + ". Скажи заново одно или два предложения про последнюю реплику ребёнка. "
+        "Не копируй свою предыдущую фразу."
+    )
+    nudged = [dict(item) for item in payload]
+    if not nudged:
+        return ""
+    if nudged[0].get("role") == "system":
+        nudged[0]["content"] = (nudged[0].get("content") or "") + "\n\n" + note
+    else:
+        nudged.insert(0, {"role": "system", "content": note})
+    try:
+        again, finish = complete(nudged, route, temperature=0.8)
+    except TextAgentError:
+        return ""
+    if finish == "length":
+        again = _drop_unfinished_tail(again)
+    second = _polish_spoken(_cut_think(again), messages)
+    if second and not _echoes(second, messages):
+        return second
+    return ""
+
+
+def _grounded_line(messages: list[dict[str, str]]) -> str:
+    """Последняя опора, когда модель повторила себя: слова ребёнка, не старая фраза."""
+    user = ""
+    for message in reversed(messages):
+        if message.get("role") == "user":
+            user = (message.get("content") or "").strip()
+            break
+    if not user:
+        return ""
+    sentence = _sentences(user)[0]
+    if len(_content_tokens(sentence)) < 2:
+        return ""
+    if len(sentence) > 90:
+        sentence = sentence[:90].rsplit(" ", 1)[0].strip()
+    if not sentence:
+        return ""
+    return "Да, " + sentence[0].lower() + sentence[1:]
 
 
 def _sentences(text: str) -> list[str]:
@@ -130,6 +205,22 @@ def _last_assistant(messages: list[dict[str, str]]) -> str:
         if message.get("role") == "assistant":
             return message.get("content") or ""
     return ""
+
+
+def _prior_spoken(messages: list[dict[str, str]]) -> list[str]:
+    """Уже сказанные фразы: и из реплик, и из строк памяти «Ты:»."""
+    found: list[str] = []
+    for message in messages:
+        role = message.get("role")
+        content = message.get("content") or ""
+        if role == "assistant":
+            found.extend(_sentences(content))
+        elif role == "system":
+            for line in content.splitlines():
+                row = line.strip()
+                if row.startswith("Ты:"):
+                    found.extend(_sentences(row[3:]))
+    return found
 
 
 def _prior_questions(messages: list[dict[str, str]]) -> list[str]:
