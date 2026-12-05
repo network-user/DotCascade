@@ -863,6 +863,67 @@ class HistoryAndRssTests(unittest.TestCase):
         self.assertNotIn("--text-prompt", moshi)
         self.assertNotIn("--system", moshi)
 
+        snow = personaplex_argv(
+            wav, out, Path("reply.json"), card, "cpu",
+            history=[("Привет, Снегурочка", "Смотри-ка, Маша.")],
+            preset="snegurochka",
+        )
+        snow_prompt = snow[snow.index("--text-prompt") + 1]
+        self.assertIn("Ты Снегурочка", snow_prompt)
+        self.assertNotIn("Ты Дед Мороз", snow_prompt)
+        self.assertIn("смотри-ка", snow_prompt)
+        self.assertEqual(
+            [line for line in snow_prompt.splitlines() if line.startswith("Снегурочка:")],
+            ["Снегурочка: Смотри-ка, Маша."],
+        )
+        man = qwen_argv(
+            wav, out, card,
+            history=[("Давай поиграем", "Хрум. Загадка.")],
+            preset="snegovik",
+        )
+        man_prompt = man[man.index("--system") + 1]
+        self.assertIn("Снеговик", man_prompt)
+        self.assertIn("хрум", man_prompt)
+        self.assertNotIn("Ты Дед Мороз", man_prompt)
+
+    def test_cascade_session_takes_the_call_preset(self) -> None:
+        from bench import runner
+
+        seen: dict[str, str] = {}
+
+        def fake_open(page: str, card: dict, run: dict, timeout: float) -> str:
+            seen["preset"] = str(run.get("preset") or "")
+            seen["voice"] = str(run.get("voice") or "")
+            return "sid"
+
+        def fake_post(page: str, session_id: str, wav: Path, timeout: float) -> dict:
+            return {"user_text": "алло", "answer_text": "Привет", "audio_url": ""}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "01.wav"
+            _wav(wav)
+            meta_token = runner._ACTIVE_TURN_METADATA.set({})
+            conv_token = runner._ACTIVE_CONVERSATIONS.set({str(wav.resolve()): "snegurochka"})
+            try:
+                with patch("bench.runner.open_session", side_effect=fake_open), \
+                        patch("bench.runner.post_turn", side_effect=fake_post), \
+                        patch("bench.runner._stack_rss_kb", return_value=None):
+                    rows = _cascade(
+                        {"page": "http://127.0.0.1:9", "timeout_s": 5},
+                        {"id": "cascade", "preset": "ded-moroz", "voice": "qwen:uncle_fu"},
+                        {"name": "Маша", "facts": "Любит кукол.", "gift": "Барби"},
+                        [wav],
+                        Path(tmp) / "out",
+                        "cpu-i5",
+                    )
+            finally:
+                runner._ACTIVE_TURN_METADATA.reset(meta_token)
+                runner._ACTIVE_CONVERSATIONS.reset(conv_token)
+        self.assertEqual(seen["preset"], "snegurochka")
+        self.assertEqual(seen["voice"], "qwen:uncle_fu")
+        self.assertEqual(rows[0].status, "ok")
+        self.assertEqual(rows[0].conversation_id, "snegurochka")
+
     def test_command_loop_puts_the_earlier_reference_in_the_next_prompt(self) -> None:
         card = {"name": "Маша", "facts": "Любит кукол.", "gift": "Барби"}
         seen: list[str] = []

@@ -198,7 +198,7 @@ def prepare(board, log_dir: Path | None = None, *, start_servers: bool = True) -
     llama = _step(board, "llama-build", _ensure_llama, notes)
     # На 24 ГБ llama и speech serve не сидят рядом с Haru Q8 и Qwen3-Omni.
     # Каскад в статье последний, поэтому на Vulkan серверы ждут его.
-    # На CPU их так же откладывает штатный прогон: сначала два набора реплик.
+    # На CPU их так же откладывает штатный прогон: сначала реплики всех разговоров.
     global _ACTIVE_STACK
     if accel == "vulkan" or not start_servers:
         stack.pending = (board, speech, llama, page_python, notes)

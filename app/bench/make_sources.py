@@ -1,6 +1,7 @@
 """Реплики из lines.json каждым голосом Silero: WAV в out/bench/sources.
 
 Запуск из корня репозитория: python app/bench/make_sources.py
+`--characters` пишет только Снегурочку и Снеговика голосом kseniya и не трогает папки Деда Мороза.
 """
 
 from __future__ import annotations
@@ -82,7 +83,51 @@ def write_wav(path: Path, pcm: bytes) -> None:
         handle.writeframes(pcm)
 
 
-def main() -> None:
+def _already_spoken(path: Path, text: str) -> bool:
+    """Готовый wav с тем же текстом второй раз не синтезируется."""
+    sidecar = path.with_suffix(".txt")
+    try:
+        if not path.is_file() or path.stat().st_size <= 44 or not sidecar.is_file():
+            return False
+        return sidecar.read_text(encoding="utf-8").strip() == text.strip()
+    except OSError:
+        return False
+
+
+def write_character_sources() -> None:
+    """Снегурочка и Снеговик голосом kseniya. Папки Деда Мороза не трогает."""
+    from bench.characters import CALLS, ScriptError, load_script, script_path
+
+    if not MODEL_PATH.is_file():
+        raise SystemExit(f"Нет модели Silero: {MODEL_PATH}")
+    written = 0
+    for call in CALLS:
+        if not call.synthesize:
+            continue
+        try:
+            lines = load_script(script_path(call.lines))
+        except ScriptError as exc:
+            raise SystemExit(str(exc)) from exc
+        for line_id, text in lines:
+            path = OUT_DIR / call.id / f"{line_id}.wav"
+            if _already_spoken(path, text):
+                continue
+            pcm = synthesize_pcm(text, "kseniya", pitch=KSENIYA_PITCH, rate=KSENIYA_RATE)
+            write_wav(path, pcm)
+            path.with_suffix(".txt").write_text(text + "\n", encoding="utf-8")
+            size = path.stat().st_size
+            written += 1
+            print(f"{path.relative_to(ROOT).as_posix()} {size}", flush=True)
+    print(f"wav: {written}", flush=True)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args == ["--characters"]:
+        write_character_sources()
+        return
+    if args:
+        raise SystemExit("Использование: python app/bench/make_sources.py [--characters]")
     if not MODEL_PATH.is_file():
         raise SystemExit(f"Нет модели Silero: {MODEL_PATH}")
     lines = load_lines()

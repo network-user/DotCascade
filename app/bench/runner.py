@@ -23,6 +23,7 @@ from dialogue import Dialogue
 from llm_client import _polish_spoken
 
 from bench.catalog import CatalogError, load_catalog, order_runs, runs_for
+from bench.characters import preset_of, system_file
 from bench.commands import (
     freeze_argv,
     haru_worker_argv,
@@ -43,8 +44,6 @@ from bench.http_calls import (
 from bench.report import Row, clip_text, exit_code
 from bench.journal import Journal, JournalError
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-SYSTEM_PATH = REPO_ROOT / "persona" / "system.txt"
 DEFAULT_SPEECH = Path(r"C:\Users\User\PycharmProjects\DotMoroz\tools\speech\speech.exe")
 _ACTIVE_ROW_SINK: contextvars.ContextVar[Callable[[Row], None] | None] = contextvars.ContextVar(
     "bench_active_row_sink", default=None
@@ -497,8 +496,12 @@ def _cascade(profile: dict, run: dict, card: dict, turns: list[Path], out_dir: P
 
     peak = _stack_rss_kb()
     for conversation_id, conversation_turns in grouped.items():
+        session_run = dict(run)
+        known = preset_of(conversation_id)
+        if known:
+            session_run["preset"] = known
         try:
-            session_id = open_session(page, card, run, timeout)
+            session_id = open_session(page, card, session_run, timeout)
         except CallError as exc:
             peak = _higher_rss(peak, _stack_rss_kb())
             for wav in conversation_turns:
@@ -767,8 +770,9 @@ def _haru_rows(
     rows: list[Row] = []
     audio_dir = out_dir / "audio" / run["id"]
     audio_dir.mkdir(parents=True, exist_ok=True)
-    argv = haru_worker_argv(speech, model, card, device, max_seconds)
     for group in _haru_groups(turns):
+        preset = _preset_for(group[0], run) if group else "ded-moroz"
+        argv = haru_worker_argv(speech, model, card, device, max_seconds, preset=preset)
         stderr_path = audio_dir / f"{group[0].stem}.worker.stderr.txt"
         started_utc = _utc_now()
         failure: HaruPartial | None = None
@@ -862,6 +866,17 @@ def _turn_reference(wav: Path) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _preset_for(wav: Path, run: dict) -> str:
+    """Пресет разговора. Чужой id оставляет пресет ячейки, иначе Деда Мороза."""
+    known = preset_of(_turn_conversation(wav))
+    if known:
+        return known
+    value = run.get("preset")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return "ded-moroz"
+
+
 def _turn_conversation(wav: Path) -> str:
     meta = _ACTIVE_TURN_METADATA.get().get(wav.name, {})
     named = str(meta.get("conversation_id") or "").strip()
@@ -882,11 +897,18 @@ def _remote_text(profile_name: str, run: dict, card: dict, turns: list[Path]) ->
             error="Нужны BENCH_LLM_BASE и BENCH_LLM_MODEL",
             note=note,
         )]
-    system = SYSTEM_PATH.read_text(encoding="utf-8")
-    dialogue = Dialogue(system, card["name"], card["facts"], card["gift"])
     timeout = 120.0
     rows: list[Row] = []
+    dialogue: Dialogue | None = None
+    current_preset = ""
     for wav in turns:
+        preset = preset_of(_turn_conversation(wav)) or "ded-moroz"
+        if dialogue is None or preset != current_preset:
+            dialogue = Dialogue(
+                system_file(preset).read_text(encoding="utf-8"),
+                card["name"], card["facts"], card["gift"],
+            )
+            current_preset = preset
         metadata = _ACTIVE_TURN_METADATA.get().get(wav.name, {})
         sidecar = wav.with_suffix(".txt")
         user_text = str(metadata.get("reference_text") or "")
@@ -1176,7 +1198,8 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
         return _command_rows(
             profile_name, run, turns, out_dir,
             lambda wav, out, history=None: personaplex_argv(
-                wav, out, out.with_suffix(".json"), card, torch_device, history=history,
+                wav, out, out.with_suffix(".json"), card, torch_device,
+                history=history, preset=_preset_for(wav, run),
             ),
             timeout, note, missing,
         )
@@ -1199,7 +1222,9 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
             return _preflight_skip(profile_name, run, turns, skip, note)
         return _command_rows(
             profile_name, run, turns, out_dir,
-            lambda wav, out, history=None: qwen_argv(wav, out, card, history=history),
+            lambda wav, out, history=None: qwen_argv(
+                wav, out, card, history=history, preset=_preset_for(wav, run),
+            ),
             timeout, note, None,
         )
     if kind in {"qwen3-omni-cpu", "qwen3-omni-gpu"}:

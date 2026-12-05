@@ -9,6 +9,8 @@ import wave
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from bench.characters import speaker_of
+
 
 @dataclass
 class Row:
@@ -346,10 +348,11 @@ def _dialogue_section(root: Path, run: str, conv: str, rows: list[Row]) -> list[
         if heard and heard != reference:
             lines.append("**Услышано:** " + heard)
         answer = _saved_answer(root, row)
+        speaker = speaker_of(conv)
         if answer:
-            lines.append("**Дед Мороз:** " + answer)
+            lines.append(f"**{speaker}:** " + answer)
         elif row.status == "ok":
-            lines.append("**Дед Мороз:** (пусто)")
+            lines.append(f"**{speaker}:** (пусто)")
         piece = turn_wav(root, row)
         if piece is not None:
             try:

@@ -1,8 +1,9 @@
 """Одна команда демо-прогона cpu-i5 после клона. Сервер не арендует.
 
-Без --turns и без BENCH_TURNS прогон слышит готовые заготовки kseniya и drama-3,
-который пишет на этой машине, и клеит два разговора. Пустую kseniya скрипт не
-синтезирует. Явный вход оставляет только его. На CPU серверы поднимаются после drama-3.
+Без --turns и без BENCH_TURNS прогон слышит готовые заготовки kseniya, drama-3
+и два своих звонка: Снегурочку и Снеговика. Пустую kseniya скрипт не
+синтезирует. Явный вход оставляет только его. На CPU серверы поднимаются
+после записи всех разговоров.
 
 Из каталога app:
     python -m bench.cpu_demo
@@ -24,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from bench.article_sources import ArticleSourcesError, load_lines, write_article_manifest
+from bench.characters import CALLS
 from bench.audio_inputs import AudioInputError, PreparedInputs, SUPPORTED_EXTENSIONS, prepare_inputs
 from bench.archive_send import pack_results
 from bench.catalog import CPU_ARTICLE_RUNS, load_catalog, runs_for
@@ -44,6 +46,7 @@ ARCHIVE_DIR = REPO_ROOT / "out" / "bench" / "archive"
 RUNS_DIR = Path(os.environ.get("BENCH_RUNS_DIR") or (REPO_ROOT / "out" / "bench" / "runs"))
 DEFAULT_CARD = REPO_ROOT / "app" / "bench" / "demo-card.json"
 DEFAULT_TURNS = REPO_ROOT / "out" / "bench" / "sources" / "kseniya"
+SOURCES_SCRIPT = REPO_ROOT / "app" / "bench" / "make_sources.py"
 DRAMA_SCRIPT = REPO_ROOT / "app" / "bench" / "make_drama_sources.py"
 PROFILE = "cpu-i5"
 ARTICLE_RUNS = CPU_ARTICLE_RUNS
@@ -119,6 +122,15 @@ def _sensitive_path(path: Path) -> bool:
     )
 
 
+def _sources_python() -> str:
+    """Синтез Снегурочки и Снеговика грузит Silero через torch в venv каскада."""
+    root = REPO_ROOT / "out" / "bench" / "venvs" / "cascade"
+    for candidate in (root / "bin" / "python", root / "Scripts" / "python.exe"):
+        if candidate.is_file():
+            return str(candidate)
+    return sys.executable
+
+
 def _prepare_turns(source: Path, *, generate_default: bool) -> str | None:
     """Принимает уже лежащий файл или каталог. Пустой каталог не синтезирует."""
     del generate_default
@@ -165,10 +177,11 @@ def _prepared_kseniya_problem() -> str | None:
 
 
 def _prepare_article_sources() -> str | None:
-    """Требует готовые wav и txt kseniya, затем пишет drama-3 и article.json.
+    """Требует kseniya, пишет drama-3 и синтезирует два новых звонка, затем article.json.
 
-    Вызов идёт до серверов. Уже лежащие файлы обоих наборов не пересинтезируются.
-    Неполная kseniya останавливает штатный прогон до второго голоса.
+    Вызов идёт до серверов. Готовые wav Деда Мороза не пересинтезируются.
+    Снегурочка и Снеговик пишутся голосом kseniya и пропускаются, если текст уже тот.
+    Неполная kseniya останавливает штатный прогон до остальных голосов.
     """
     problem = _prepared_kseniya_problem()
     if problem:
@@ -188,10 +201,28 @@ def _prepare_article_sources() -> str | None:
     drama = DEFAULT_TURNS.parent / "drama-3"
     if not _has_supported_audio(drama):
         return f"Генератор не создал аудио в {drama}"
+    if not SOURCES_SCRIPT.is_file():
+        return f"Нет скрипта генерации реплик: {SOURCES_SCRIPT}"
+    try:
+        completed = subprocess.run(
+            [_sources_python(), str(SOURCES_SCRIPT), "--characters"],
+            cwd=str(REPO_ROOT),
+            check=False,
+        )
+    except OSError as exc:
+        return f"Не запустился make_sources.py --characters: {exc}"
+    if completed.returncode != 0:
+        return f"make_sources.py --characters завершился с кодом {completed.returncode}"
+    for call in CALLS:
+        if not call.synthesize:
+            continue
+        folder = DEFAULT_TURNS.parent / call.id
+        if not _has_supported_audio(folder):
+            return f"Генератор не создал аудио в {folder}"
     try:
         write_article_manifest(DEFAULT_TURNS.parent)
     except (OSError, ArticleSourcesError) as exc:
-        return f"Не записался manifest двух наборов: {exc}"
+        return f"Не записался manifest разговоров: {exc}"
     return None
 
 

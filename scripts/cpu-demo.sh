@@ -8,8 +8,9 @@
 # Собирает CPU stack, получает модели перед своей ячейкой, снимает уже отработавшие,
 # если на диске тесно, прогоняет все статьи и сохраняет архив.
 # Без --turns берёт уже лежащие заготовки out/bench/sources/kseniya (wav и txt).
-# Пустую папку не синтезирует. drama-3 пишет на этой машине, пока серверы не занимают память.
-# Архив тогда содержит склейки dialogue-kseniya.wav и dialogue-drama-3.wav на каждую ячейку.
+# Пустую kseniya не синтезирует. drama-3 пишет на этой машине, пока серверы не занимают память.
+# Снегурочка и Снеговик синтезируются своими репликами голосом kseniya, готовый wav с тем же текстом пропускается.
+# Архив тогда содержит склейки dialogue-kseniya.wav, dialogue-drama-3.wav, dialogue-snegurochka.wav и dialogue-snegovik.wav.
 # status только печатает out/bench/status.json и ничего не качает.
 # Вызов из корня, внутри tmux: bash scripts/cpu-demo.sh [run|status]
 set -euo pipefail

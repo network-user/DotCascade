@@ -95,7 +95,16 @@ class HaruReplyTests(unittest.TestCase):
         )
         self.assertEqual(argv[1], "worker")
         self.assertEqual(argv[argv.index("--language") + 1], "ru")
+        self.assertEqual(argv[argv.index("--name") + 1], "Дед Мороз")
         self.assertIn("--speak-first=false", argv)
+        girl = haru_worker_argv(
+            "speech", "haru-4b:q8_0",
+            {"name": "Маша", "facts": "Любит кукол.", "gift": "Барби"},
+            "cpu", 600, preset="snegurochka",
+        )
+        self.assertEqual(girl[girl.index("--name") + 1], "Снегурочка")
+        self.assertEqual(girl[girl.index("--gender") + 1], "female")
+        self.assertIn("Ты Снегурочка", girl[girl.index("--persona") + 1])
 
     def test_sampler_peak_is_kept_when_the_worker_dies(self) -> None:
         with TemporaryDirectory() as tmp:

@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 import bench.cpu_demo as cpu_demo
 from bench.article_sources import load_lines
+from bench.characters import CALLS, load_script, script_path
 from bench.catalog import CPU_ARTICLE_RUNS
 from bench.report import Row
 
@@ -105,7 +106,11 @@ def _audio_env(directory: Path) -> dict[str, str]:
 
 
 def _fill_set(folder: Path) -> None:
-    for line_id, text in load_lines():
+    _fill_set_lines(folder, load_lines())
+
+
+def _fill_set_lines(folder: Path, lines: list[tuple[str, str]]) -> None:
+    for line_id, text in lines:
         _wav(folder / f"{line_id}.wav")
         (folder / f"{line_id}.txt").write_text(text + "\n", encoding="utf-8")
 
@@ -446,9 +451,17 @@ class CpuDemoTests(unittest.TestCase):
             real_run = cpu_demo.subprocess.run
 
             def fake_run(argv, cwd=None, check=False, **kwargs):
-                if argv and Path(str(argv[1] if len(argv) > 1 else "")).name == "make_drama_sources.py":
+                parts = [str(part) for part in argv]
+                if any(part.endswith("make_drama_sources.py") for part in parts):
                     calls.append(("drama",))
                     _fill_set(cpu_demo.DEFAULT_TURNS.parent / "drama-3")
+                    return subprocess.CompletedProcess(argv, 0)
+                if "--characters" in parts:
+                    calls.append(("characters",))
+                    root = cpu_demo.DEFAULT_TURNS.parent
+                    for call in CALLS:
+                        if call.synthesize:
+                            _fill_set_lines(root / call.id, load_script(script_path(call.lines)))
                     return subprocess.CompletedProcess(argv, 0)
                 return real_run(argv, cwd=cwd, check=check, **kwargs)
 
@@ -461,9 +474,10 @@ class CpuDemoTests(unittest.TestCase):
                 self.assertEqual(kwargs.get("run_ids"), CPU_ARTICLE_RUNS)
                 ids = {turn.conversation_id for turn in prepared.turns}
                 folders = {turn.source_path.parent.name for turn in prepared.turns}
-                self.assertEqual(ids, {"kseniya", "drama-3"})
-                self.assertEqual(folders, {"kseniya", "drama-3"})
-                self.assertEqual(len(prepared.turns), len(load_lines()) * 2)
+                self.assertEqual(ids, {call.id for call in CALLS})
+                self.assertEqual(folders, {call.id for call in CALLS})
+                expected = sum(len(load_script(script_path(call.lines))) for call in CALLS)
+                self.assertEqual(len(prepared.turns), expected)
                 self.assertTrue((cpu_demo.DEFAULT_TURNS.parent / "article.json").is_file())
                 return 0
 
@@ -485,7 +499,7 @@ class CpuDemoTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(
             [item[0] for item in calls if item[0] != "close"],
-            ["prepare", "drama", "servers", "execute"],
+            ["prepare", "drama", "characters", "servers", "execute"],
         )
         self.assertEqual(calls[0], ("prepare", False))
 

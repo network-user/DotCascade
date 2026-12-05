@@ -7,18 +7,12 @@ import re
 import sys
 from pathlib import Path
 
+from bench.characters import call_persona, gender_of, speaker_of
+
 
 def ded_persona(card: dict) -> str:
-    """Короткая карточка для моделей, у которых нет system.txt каскада."""
-    name = card["name"].strip()
-    return (
-        f"Ты Дед Мороз. Звонок с {name}, по-русски, одно или два предложения. "
-        "На приветствие один раз «Хо-хо-хо»: весь год наблюдал, слушался родителей, "
-        "хорошо себя вёл, какой подарок хочет. "
-        f"Знаешь только: {card['facts'].strip()}. Подарок: {card['gift'].strip()}, другой не обещай. "
-        "Отвечай на последние слова и не повторяй прошлую фразу. На прощание попрощайся. "
-        "Пол из анкеты. Без адреса, гостей и двери."
-    )
+    """Короткая карточка Деда Мороза для моделей, у которых нет system.txt каскада."""
+    return call_persona(card, "ded-moroz")
 
 
 # Six earlier turns keep the prompt bounded. A line longer than this is cut, not summarized.
@@ -50,7 +44,7 @@ def _usable_answer(text: str) -> str:
     return " ".join(" ".join(kept).split())
 
 
-def _history_block(history: list[tuple[str, str]] | None) -> str:
+def _history_block(history: list[tuple[str, str]] | None, speaker: str = "Дед Мороз") -> str:
     """Earlier child and model lines. The current utterance stays in the audio file."""
     if not history:
         return ""
@@ -69,13 +63,17 @@ def _history_block(history: list[tuple[str, str]] | None) -> str:
         if child_line:
             lines.append(f"Ребёнок: {child_line}")
         if answer_line:
-            lines.append(f"Дед Мороз: {answer_line}")
+            lines.append(f"{speaker}: {answer_line}")
     return "\n".join(lines)
 
 
-def _prompt_with_history(card: dict, history: list[tuple[str, str]] | None) -> str:
-    persona = ded_persona(card)
-    block = _history_block(history)
+def _prompt_with_history(
+    card: dict,
+    history: list[tuple[str, str]] | None,
+    preset: str = "ded-moroz",
+) -> str:
+    persona = call_persona(card, preset)
+    block = _history_block(history, speaker_of(preset))
     if not block:
         return persona
     return persona + "\n" + block
@@ -95,6 +93,8 @@ def talk_argv(
     card: dict,
     device: str,
     max_seconds: int,
+    *,
+    preset: str = "ded-moroz",
 ) -> list[str]:
     """speech talk на один WAV ребёнка.
 
@@ -114,11 +114,11 @@ def talk_argv(
         "--max-seconds",
         str(max_seconds),
         "--persona",
-        ded_persona(card),
+        call_persona(card, preset),
         "--name",
-        "Дед Мороз",
+        speaker_of(preset),
         "--gender",
-        "male",
+        gender_of(preset),
         "--other-name",
         card["name"].strip(),
         "--relationship",
@@ -138,6 +138,8 @@ def haru_worker_argv(
     card: dict,
     device: str,
     max_seconds: int,
+    *,
+    preset: str = "ded-moroz",
 ) -> list[str]:
     """Один воркер на весь разговор. Язык карточки обязателен, как и у speech talk."""
     language = str(card.get("language") or "ru").strip() or "ru"
@@ -152,11 +154,11 @@ def haru_worker_argv(
         "--max-seconds",
         str(max_seconds),
         "--persona",
-        ded_persona(card),
+        call_persona(card, preset),
         "--name",
-        "Дед Мороз",
+        speaker_of(preset),
         "--gender",
-        "male",
+        gender_of(preset),
         "--other-name",
         card["name"].strip(),
         "--relationship",
@@ -175,6 +177,7 @@ def personaplex_argv(
     device: str,
     *,
     history: list[tuple[str, str]] | None = None,
+    preset: str = "ded-moroz",
 ) -> list[str]:
     """Офлайн PersonaPlex: весь WAV считается речью пользователя.
 
@@ -192,7 +195,7 @@ def personaplex_argv(
         "--output-text",
         str(out_text),
         "--text-prompt",
-        _prompt_with_history(card, history),
+        _prompt_with_history(card, history, preset),
         "--device",
         device,
     ]
@@ -256,6 +259,7 @@ def qwen_argv(
     card: dict,
     *,
     history: list[tuple[str, str]] | None = None,
+    preset: str = "ded-moroz",
 ) -> list[str]:
     """Адаптер Qwen2.5-Omni из этого репозитория, модель по умолчанию 3B."""
     adapter = Path(__file__).resolve().parent / "adapters" / "qwen_omni.py"
@@ -267,7 +271,7 @@ def qwen_argv(
         "--out",
         str(out_wav),
         "--system",
-        _prompt_with_history(card, history),
+        _prompt_with_history(card, history, preset),
     ]
     model = os.environ.get("BENCH_QWEN_OMNI_MODEL", "").strip()
     if model:
