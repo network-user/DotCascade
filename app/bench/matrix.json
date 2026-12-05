@@ -118,7 +118,7 @@
       "id": "haru-f16",
       "kind": "haru",
       "title": "Haru 4B F16, без квантования",
-      "profiles": ["local", "cpu-i5"],
+      "profiles": ["local"],
       "model": "haru-4b",
       "max_seconds": 120
     },
@@ -126,7 +126,7 @@
       "id": "haru-q4",
       "kind": "haru",
       "title": "Haru 4B Q4_K",
-      "profiles": ["local", "cpu-i5", "gpu-instance", "gpu-4090"],
+      "profiles": ["local", "gpu-instance", "gpu-4090"],
       "model": "haru-4b:q4_k",
       "max_seconds": 120
     },
@@ -158,7 +158,7 @@
       "id": "qwen3-omni-cpu",
       "kind": "qwen3-omni-cpu",
       "title": "Qwen3-Omni 30B-A3B, русский S2S, CPU при достаточных ресурсах",
-      "profiles": ["cpu-i5"],
+      "profiles": ["local"],
       "model_repo": "Qwen/Qwen3-Omni-30B-A3B-Instruct",
       "revision": "26291f793822fb6be9555850f06dfe95f2d7e695",
       "min_ram_gib": 128,
@@ -187,28 +187,28 @@
       "id": "personaplex",
       "kind": "personaplex",
       "title": "NVIDIA PersonaPlex, офлайн WAV",
-      "profiles": ["cpu-i5", "gpu-instance", "gpu-4090"],
+      "profiles": ["gpu-instance", "gpu-4090"],
       "timeout_s": 7200
     },
     {
       "id": "moshi-file",
       "kind": "moshi",
       "title": "Kyutai Moshi, файл через moshi.run_inference",
-      "profiles": ["cpu-i5", "gpu-instance", "gpu-4090"],
+      "profiles": ["gpu-instance", "gpu-4090"],
       "timeout_s": 7200
     },
     {
       "id": "qwen25-omni-3b",
       "kind": "qwen-omni",
       "title": "Qwen2.5-Omni 3B, короткий WAV",
-      "profiles": ["cpu-i5", "gpu-instance", "gpu-4090"],
+      "profiles": ["gpu-instance", "gpu-4090"],
       "timeout_s": 3600
     },
     {
       "id": "freeze-omni",
       "kind": "freeze",
       "title": "Freeze-Omni, bin/inference.py",
-      "profiles": ["cpu-i5", "gpu-instance", "gpu-4090"],
+      "profiles": ["gpu-instance", "gpu-4090"],
       "timeout_s": 7200
     },
     {

@@ -41,18 +41,12 @@ def load_catalog(path: Path | None = None) -> dict:
     return raw
 
 
-# Прогон статьи на CPU. Сначала речь в речь, затем каскад.
-# haru-f16 — полный Haru-4B F16. Q5/Q6 Haru остаются для GPU.
-# Каскад на CPU говорит Qwen uncle_fu: Q6 влезает рядом с Haru, Silero остаётся на GPU.
+# Прогон статьи на CPU. Сначала Haru Q8, затем каскад.
+# F16 на CPU слишком медленный, Q4_K даёт нечисловой звук. Q5/Q6 остаются для GPU.
+# Qwen3-Omni, PersonaPlex, Moshi, Qwen2.5-Omni и Freeze-Omni на этом профиле не идут:
+# на 64 ГБ они пропускаются или падают до ответа. Каскад говорит Qwen uncle_fu.
 CPU_ARTICLE_RUNS = (
-    "haru-f16",
     "haru-q8",
-    "haru-q4",
-    "qwen3-omni-cpu",
-    "personaplex",
-    "moshi-file",
-    "qwen25-omni-3b",
-    "freeze-omni",
     "cascade-gigaam-rnnt-qwen4b-ded",
     "cascade-gigaam-ctc-qwen4b-ded",
     "cascade-gigaam-multi-qwen4b-ded",

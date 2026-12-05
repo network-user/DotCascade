@@ -96,11 +96,14 @@ class CatalogTests(unittest.TestCase):
         gpu = {run["id"] for run in runs_for(catalog, "gpu-instance")}
         remote = [run["kind"] for run in runs_for(catalog, "gpu-serverless")]
         self.assertEqual(set(cpu), set(CPU_ARTICLE_RUNS))
-        self.assertIn("personaplex", cpu)
-        self.assertIn("moshi-file", cpu)
-        self.assertIn("qwen25-omni-3b", cpu)
-        self.assertIn("freeze-omni", cpu)
-        self.assertIn("qwen3-omni-cpu", cpu)
+        self.assertIn("haru-q8", cpu)
+        self.assertNotIn("haru-f16", cpu)
+        self.assertNotIn("haru-q4", cpu)
+        self.assertNotIn("personaplex", cpu)
+        self.assertNotIn("moshi-file", cpu)
+        self.assertNotIn("qwen25-omni-3b", cpu)
+        self.assertNotIn("freeze-omni", cpu)
+        self.assertNotIn("qwen3-omni-cpu", cpu)
         self.assertNotIn("haru-q5", cpu)
         self.assertIn("moshi-file", gpu)
         self.assertIn("haru-q5", gpu)
@@ -111,7 +114,8 @@ class CatalogTests(unittest.TestCase):
         ordered = [run["id"] for run in order_runs(runs_for(catalog, "cpu-i5"), CPU_ARTICLE_RUNS)]
         self.assertEqual(ordered, list(CPU_ARTICLE_RUNS))
         self.assertLess(ordered.index("haru-q8"), ordered.index("cascade-gigaam-rnnt-qwen4b-ded"))
-        self.assertLess(ordered.index("freeze-omni"), ordered.index("cascade-gigaam-rnnt-qwen4b-ded"))
+        self.assertNotIn("freeze-omni", ordered)
+        self.assertNotIn("haru-f16", ordered)
         catalog_runs = {run["id"]: run for run in catalog["runs"]}
         for run_id in CPU_ARTICLE_RUNS:
             if run_id.startswith("cascade-"):

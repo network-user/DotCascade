@@ -1,9 +1,9 @@
 """Одна команда демо-прогона cpu-i5 после клона. Сервер не арендует.
 
-Без --turns и без BENCH_TURNS прогон слышит готовые заготовки kseniya, drama-3
-и два своих звонка: Снегурочку и Снеговика. Пустую kseniya скрипт не
-синтезирует. Явный вход оставляет только его. На CPU серверы поднимаются
-после записи всех разговоров.
+Без --turns и без BENCH_TURNS прогон слышит десять готовых реплик kseniya.
+BENCH_CALLS=all добавляет drama-3, Снегурочку и Снеговика. Пустую kseniya
+скрипт не синтезирует. Явный вход оставляет только его. На CPU серверы
+поднимаются после записи разговоров.
 
 Из каталога app:
     python -m bench.cpu_demo
@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from bench.article_sources import ArticleSourcesError, load_lines, write_article_manifest
-from bench.characters import CALLS
+from bench.characters import ScriptError, article_calls
 from bench.audio_inputs import AudioInputError, PreparedInputs, SUPPORTED_EXTENSIONS, prepare_inputs
 from bench.archive_send import pack_results
 from bench.catalog import CPU_ARTICLE_RUNS, load_catalog, runs_for
@@ -177,50 +177,56 @@ def _prepared_kseniya_problem() -> str | None:
 
 
 def _prepare_article_sources() -> str | None:
-    """Требует kseniya, пишет drama-3 и синтезирует два новых звонка, затем article.json.
+    """Требует kseniya и пишет article.json для звонков из article_calls.
 
-    Вызов идёт до серверов. Готовые wav Деда Мороза не пересинтезируются.
-    Снегурочка и Снеговик пишутся голосом kseniya и пропускаются, если текст уже тот.
-    Неполная kseniya останавливает штатный прогон до остальных голосов.
+    По умолчанию это десять реплик Ксении. drama-3 и синтез Снегурочки со
+    Снеговиком запускаются, только если BENCH_CALLS их назвал. Готовые wav
+    Деда Мороза не пересинтезируются. Неполная kseniya останавливает прогон.
     """
     problem = _prepared_kseniya_problem()
     if problem:
         return problem
-    if not DRAMA_SCRIPT.is_file():
-        return f"Нет скрипта генерации реплик: {DRAMA_SCRIPT}"
     try:
-        completed = subprocess.run(
-            [sys.executable, str(DRAMA_SCRIPT)],
-            cwd=str(REPO_ROOT),
-            check=False,
-        )
-    except OSError as exc:
-        return f"Не запустился make_drama_sources.py: {exc}"
-    if completed.returncode != 0:
-        return f"make_drama_sources.py завершился с кодом {completed.returncode}"
-    drama = DEFAULT_TURNS.parent / "drama-3"
-    if not _has_supported_audio(drama):
-        return f"Генератор не создал аудио в {drama}"
-    if not SOURCES_SCRIPT.is_file():
-        return f"Нет скрипта генерации реплик: {SOURCES_SCRIPT}"
+        selected = article_calls()
+    except ScriptError as exc:
+        return str(exc)
+    if any(call.id == "drama-3" for call in selected):
+        if not DRAMA_SCRIPT.is_file():
+            return f"Нет скрипта генерации реплик: {DRAMA_SCRIPT}"
+        try:
+            completed = subprocess.run(
+                [sys.executable, str(DRAMA_SCRIPT)],
+                cwd=str(REPO_ROOT),
+                check=False,
+            )
+        except OSError as exc:
+            return f"Не запустился make_drama_sources.py: {exc}"
+        if completed.returncode != 0:
+            return f"make_drama_sources.py завершился с кодом {completed.returncode}"
+        drama = DEFAULT_TURNS.parent / "drama-3"
+        if not _has_supported_audio(drama):
+            return f"Генератор не создал аудио в {drama}"
+    if any(call.synthesize for call in selected):
+        if not SOURCES_SCRIPT.is_file():
+            return f"Нет скрипта генерации реплик: {SOURCES_SCRIPT}"
+        try:
+            completed = subprocess.run(
+                [_sources_python(), str(SOURCES_SCRIPT), "--characters"],
+                cwd=str(REPO_ROOT),
+                check=False,
+            )
+        except OSError as exc:
+            return f"Не запустился make_sources.py --characters: {exc}"
+        if completed.returncode != 0:
+            return f"make_sources.py --characters завершился с кодом {completed.returncode}"
+        for call in selected:
+            if not call.synthesize:
+                continue
+            folder = DEFAULT_TURNS.parent / call.id
+            if not _has_supported_audio(folder):
+                return f"Генератор не создал аудио в {folder}"
     try:
-        completed = subprocess.run(
-            [_sources_python(), str(SOURCES_SCRIPT), "--characters"],
-            cwd=str(REPO_ROOT),
-            check=False,
-        )
-    except OSError as exc:
-        return f"Не запустился make_sources.py --characters: {exc}"
-    if completed.returncode != 0:
-        return f"make_sources.py --characters завершился с кодом {completed.returncode}"
-    for call in CALLS:
-        if not call.synthesize:
-            continue
-        folder = DEFAULT_TURNS.parent / call.id
-        if not _has_supported_audio(folder):
-            return f"Генератор не создал аудио в {folder}"
-    try:
-        write_article_manifest(DEFAULT_TURNS.parent)
+        write_article_manifest(DEFAULT_TURNS.parent, selected)
     except (OSError, ArticleSourcesError) as exc:
         return f"Не записался manifest разговоров: {exc}"
     return None

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,6 +40,27 @@ CALLS = (
 
 _BY_ID = {call.id: call for call in CALLS}
 _BY_PRESET = {call.preset: call for call in CALLS}
+
+
+def article_calls() -> tuple[Call, ...]:
+    """Звонки штатного прогона.
+
+    Пустое значение и kseniya оставляют десять реплик Ксении. all берёт все
+    звонки. Список через запятую берёт только названные id, в порядке CALLS.
+    """
+    raw = os.environ.get("BENCH_CALLS", "").strip()
+    if raw in {"", "kseniya"}:
+        return (CALLS[0],)
+    if raw == "all":
+        return CALLS
+    wanted = [part.strip() for part in raw.split(",") if part.strip()]
+    unknown = [part for part in wanted if part not in _BY_ID]
+    if unknown:
+        known = ", ".join(call.id for call in CALLS)
+        raise ScriptError(
+            f"Неизвестный BENCH_CALLS: {', '.join(unknown)}. Известны: {known}"
+        )
+    return tuple(call for call in CALLS if call.id in set(wanted))
 
 
 def script_path(name: str) -> Path:

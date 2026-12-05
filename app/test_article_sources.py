@@ -36,7 +36,7 @@ class ArticleSourceTests(unittest.TestCase):
             root = Path(tmp)
             for call in CALLS:
                 _fill(root, call.id, load_script(script_path(call.lines)))
-            path = write_article_manifest(root)
+            path = write_article_manifest(root, CALLS)
             self.assertEqual(path.name, "article.json")
             document = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual([item["id"] for item in document["conversations"]], [call.id for call in CALLS])
@@ -77,7 +77,7 @@ class ArticleSourceTests(unittest.TestCase):
                 _wav(root / "kseniya" / f"{line_id}.wav")
                 (root / "kseniya" / f"{line_id}.txt").write_text(text + "\n", encoding="utf-8")
             with self.assertRaises(ArticleSourcesError):
-                write_article_manifest(root)
+                write_article_manifest(root, CALLS)
 
     def test_one_cell_stitches_both_calls_into_the_archive(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

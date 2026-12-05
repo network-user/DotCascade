@@ -191,7 +191,7 @@ class PrepareBeforeCellTests(unittest.TestCase):
 
         def fake_ensure(run: dict) -> None:
             order.append(("ensure", str(run["id"])))
-            if run["id"] == "personaplex":
+            if run["id"] == "cascade-gigaam-rnnt-qwen4b-ded":
                 raise PrepareError("нет места")
 
         def fake_cell(profile_name, profile, run, card, turns, out_dir):
@@ -228,7 +228,7 @@ class PrepareBeforeCellTests(unittest.TestCase):
                     patch("bench.runner.run_cell", side_effect=fake_cell):
                 code = execute(
                     "cpu-i5", turns, card, root / "out", False,
-                    run_ids=("haru-q8", "haru-q4"),
+                    run_ids=("haru-q8",),
                     prepare_models=True,
                 )
         self.assertEqual(code, 1)
@@ -236,10 +236,11 @@ class PrepareBeforeCellTests(unittest.TestCase):
         for kind, run_id in order:
             by_run.setdefault(run_id, []).append(kind)
         self.assertEqual(by_run["haru-q8"], ["ensure", "cell", "finish"])
-        self.assertEqual(by_run["personaplex"], ["ensure", "finish"])
-        self.assertNotIn("cell", by_run["personaplex"])
-        self.assertLess(order.index(("finish", "haru-q8")), order.index(("ensure", "haru-q4")))
-        self.assertLess(order.index(("finish", "haru-q4")), order.index(("ensure", "personaplex")))
+        failed = "cascade-gigaam-rnnt-qwen4b-ded"
+        self.assertEqual(by_run[failed], ["ensure", "finish"])
+        self.assertNotIn("cell", by_run[failed])
+        self.assertLess(order.index(("finish", "haru-q8")), order.index(("ensure", failed)))
+        self.assertEqual(by_run["cascade-gigaam-ctc-qwen4b-ded"], ["ensure", "cell", "finish"])
 
     def test_execute_without_prepare_models_does_not_download(self) -> None:
         def fake_cell(profile_name, profile, run, card, turns, out_dir):

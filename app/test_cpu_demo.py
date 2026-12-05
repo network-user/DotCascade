@@ -483,6 +483,7 @@ class CpuDemoTests(unittest.TestCase):
 
             env = _audio_env(root / "tools")
             env["BENCH_PREPARE"] = "1"
+            env["BENCH_CALLS"] = "all"
             with patch.object(cpu_demo, "StatusBoard", _Board), \
                     patch.object(cpu_demo, "RUNS_DIR", root / "runs"), \
                     patch.object(cpu_demo, "DEFAULT_TURNS", kseniya), \
@@ -502,6 +503,53 @@ class CpuDemoTests(unittest.TestCase):
             ["prepare", "drama", "characters", "servers", "execute"],
         )
         self.assertEqual(calls[0], ("prepare", False))
+
+    def test_default_article_hears_only_kseniya(self) -> None:
+        updates.clear()
+        calls: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kseniya = root / "sources" / "kseniya"
+            _fill_set(kseniya)
+            card = root / "card.json"
+            card.write_text(
+                '{"name":"Миша","facts":"Любит динозавров.","gift":"конструктор"}',
+                encoding="utf-8",
+            )
+
+            def fake_prepare(board, log_dir=None, start_servers=True):
+                calls.append(f"prepare:{start_servers}")
+                stack = type("Stack", (), {})()
+                stack.launch_after_sources = not start_servers
+                stack.close = lambda: None
+                return stack
+
+            def fake_execute(*args, **kwargs):
+                calls.append("execute")
+                prepared = kwargs["prepared_inputs"]
+                self.assertEqual(
+                    {turn.conversation_id for turn in prepared.turns},
+                    {"kseniya"},
+                )
+                self.assertEqual(len(prepared.turns), len(load_lines()))
+                return 0
+
+            env = _audio_env(root / "tools")
+            env["BENCH_PREPARE"] = "1"
+            env["BENCH_CALLS"] = ""
+            with patch.object(cpu_demo, "StatusBoard", _Board), \
+                    patch.object(cpu_demo, "RUNS_DIR", root / "runs"), \
+                    patch.object(cpu_demo, "DEFAULT_TURNS", kseniya), \
+                    patch.object(cpu_demo, "from_env", return_value=None), \
+                    patch.object(cpu_demo, "notify"), \
+                    patch.object(cpu_demo, "send_file"), \
+                    patch.object(cpu_demo.cpu_prepare, "prepare", side_effect=fake_prepare), \
+                    patch.object(cpu_demo.cpu_prepare, "ensure_servers", side_effect=lambda: calls.append("servers")), \
+                    patch.object(cpu_demo, "execute", side_effect=fake_execute), \
+                    patch.dict(os.environ, env):
+                code = cpu_demo.main(["run", "--card", str(card)])
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, ["prepare:False", "servers", "execute"])
 
     def test_drama_failure_does_not_start_servers_or_cells(self) -> None:
         updates.clear()
@@ -530,6 +578,7 @@ class CpuDemoTests(unittest.TestCase):
 
             env = _audio_env(root / "tools")
             env["BENCH_PREPARE"] = "1"
+            env["BENCH_CALLS"] = "all"
             with patch.object(cpu_demo, "StatusBoard", _Board), \
                     patch.object(cpu_demo, "RUNS_DIR", root / "runs"), \
                     patch.object(cpu_demo, "DEFAULT_TURNS", kseniya), \

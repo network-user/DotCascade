@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from bench.characters import CALLS, ScriptError, load_script, script_path
+from bench.characters import ScriptError, article_calls, load_script, script_path
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = ROOT / "out" / "bench" / "sources"
@@ -29,11 +29,12 @@ def load_lines() -> list[tuple[str, str]]:
         raise ArticleSourcesError(str(exc)) from exc
 
 
-def write_article_manifest(sources: Path | None = None) -> Path:
-    """Пишет article.json. У каждого разговора уже должны лежать его wav."""
+def write_article_manifest(sources: Path | None = None, calls: tuple | None = None) -> Path:
+    """Пишет article.json. У каждого выбранного разговора уже должны лежать его wav."""
     root = (sources or SOURCES).resolve()
+    selected = article_calls() if calls is None else calls
     conversations = []
-    for call in CALLS:
+    for call in selected:
         try:
             lines = load_script(script_path(call.lines))
         except ScriptError as exc:

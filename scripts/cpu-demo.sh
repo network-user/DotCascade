@@ -4,13 +4,16 @@
 # Профиль в матрице остаётся cpu-i5. 22.04 и 24.04 тоже годятся: нужен glibc 2.34 или новее.
 # Qwen3-Omni на 64 ГБ не скачивается. Не запускать scripts/gpu-demo.sh.
 # На терминале спрашивает токен бота, id чата и HF_TOKEN, если их ещё нет в окружении.
-# Пустой HF_TOKEN пропускает PersonaPlex, пустой Telegram оставляет отправку выключенной.
+# Пустой Telegram оставляет отправку выключенной.
+# Штатные ячейки: Haru Q8 и четыре каскада с голосом Qwen. F16, Q4, Qwen3-Omni,
+# PersonaPlex, Moshi, Qwen2.5-Omni и Freeze-Omni на cpu-i5 не запускаются.
 # Собирает CPU stack, получает модели перед своей ячейкой, снимает уже отработавшие,
 # если на диске тесно, прогоняет все статьи и сохраняет архив.
-# Без --turns берёт уже лежащие заготовки out/bench/sources/kseniya (wav и txt).
-# Пустую kseniya не синтезирует. drama-3 пишет на этой машине, пока серверы не занимают память.
+# Без --turns берёт уже лежащие заготовки out/bench/sources/kseniya (wav и txt), десять реплик.
+# Пустую kseniya не синтезирует. BENCH_CALLS=all добавляет drama-3, Снегурочку и Снеговика.
+# drama-3 пишет на этой машине, пока серверы не занимают память.
 # Снегурочка и Снеговик синтезируются своими репликами голосом kseniya, готовый wav с тем же текстом пропускается.
-# Архив тогда содержит склейки dialogue-kseniya.wav, dialogue-drama-3.wav, dialogue-snegurochka.wav и dialogue-snegovik.wav.
+# Штатный архив содержит склейку dialogue-kseniya.wav. С all добавляются остальные звонки.
 # status только печатает out/bench/status.json и ничего не качает.
 # Вызов из корня, внутри tmux: bash scripts/cpu-demo.sh [run|status]
 set -euo pipefail
