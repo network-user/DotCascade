@@ -12,4 +12,6 @@ aidar и eugene - взрослые мужские. Они годны как ко
 
 Файлы лежат в `out/bench/sources/<диктор>/<id>.wav`. Прогон по умолчанию берёт папку `kseniya`. Другую папку задаёт `BENCH_TURNS`.
 
-Второй набор тех же десяти фраз: `out/bench/sources/qwen-serena`. Его пишет `make_qwen_sources.py` голосом Qwen3-TTS 1.7B `serena` (тёплый молодой женский, родной язык китайский), язык запроса `ru`. Это не запись человека и не детский голос. Папки Silero, включая `kseniya`, скрипт не перезаписывает. Отдельный прогон: `bash scripts/cpu-demo.sh run --turns out/bench/sources/qwen-serena`.
+Второй набор тех же десяти фраз для сервера с 64 ГБ без видеокарты: `out/bench/sources/drama-3`. Его пишет `make_drama_sources.py` моделью Drama 3 Q8 (`drama-3:q8_0`) целиком на процессоре. F16 в 64 ГБ не входит. Голос `none` и пометка `[живой голос молодой женщины]` в запросе; в эталонный txt пометка не пишется. Это не запись человека и не детский голос. Папки Silero, включая `kseniya`, скрипт не перезаписывает. Отдельный прогон: `bash scripts/cpu-demo.sh run --turns out/bench/sources/drama-3`.
+
+`out/bench/sources/qwen-serena` — меньший Qwen3-TTS 1.7B, снятый локально. Для серверного прогона это не он.
