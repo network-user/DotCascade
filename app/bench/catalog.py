@@ -42,7 +42,8 @@ def load_catalog(path: Path | None = None) -> dict:
 
 
 # Прогон статьи на CPU. Сначала речь в речь, затем каскад.
-# haru-f16 — полный Haru-4B F16. Q5/Q6 и голос Qwen остаются для GPU.
+# haru-f16 — полный Haru-4B F16. Q5/Q6 Haru остаются для GPU.
+# Каскад на CPU говорит Qwen uncle_fu: Q6 влезает рядом с Haru, Silero остаётся на GPU.
 CPU_ARTICLE_RUNS = (
     "haru-f16",
     "haru-q8",
@@ -52,10 +53,10 @@ CPU_ARTICLE_RUNS = (
     "moshi-file",
     "qwen25-omni-3b",
     "freeze-omni",
-    "cascade-gigaam-rnnt-qwen4b-silero",
-    "cascade-gigaam-ctc-qwen4b-silero",
-    "cascade-gigaam-multi-qwen4b-silero",
-    "cascade-qwen-asr-qwen4b-silero",
+    "cascade-gigaam-rnnt-qwen4b-ded",
+    "cascade-gigaam-ctc-qwen4b-ded",
+    "cascade-gigaam-multi-qwen4b-ded",
+    "cascade-qwen-asr-qwen4b-ded",
 )
 
 # Прогон статьи на RTX 4090 24 ГБ и 128 ГБ RAM. Сначала речь в речь, затем каскад.

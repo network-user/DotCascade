@@ -4,7 +4,7 @@
 F16, 71.6 ГБ, нет. Имя drama-3 без типа качает Q4_K: его берёт каталог для видеокарты в 32 ГБ.
 
 Запуск на сервере, из корня репозитория: python app/bench/make_drama_sources.py
-Второй прогон: bash scripts/cpu-demo.sh run --turns out/bench/sources/drama-3
+Штатный CPU-прогон без --turns вызывает этот скрипт сам, до серверов, и клеит оба набора.
 """
 
 from __future__ import annotations
@@ -23,8 +23,6 @@ APP_DIR = Path(__file__).resolve().parents[1]
 ROOT = APP_DIR.parent
 sys.path.insert(0, str(APP_DIR))
 
-from bench.make_sources import load_lines
-
 # Дикторы Silero. Их wav уже лежат в out/bench/sources и являются исходником статьи.
 SILERO_SPEAKERS = frozenset({"aidar", "baya", "eugene", "kseniya", "xenia"})
 # Q8_0: самый точный тип, который вместе с кэшем помещается в 64 ГБ. Каталог без суффикса отдаёт Q4_K.
@@ -33,6 +31,7 @@ DEVICE = "cpu"
 # Одно зерно на все реплики. Голос none каждый раз выбирает тембр заново, реплика задаёт его словами.
 SEED = 120758
 CUE = "[живой голос молодой женщины]"
+LINES_PATH = Path(__file__).resolve().parent / "sources" / "lines.json"
 # Файл 38.5 ГБ и около 2.1 ГБ кэшей с момента загрузки. Ниже этого свободного объёма загрузка не начинается.
 MIN_FREE_BYTES = 48 * 1024 ** 3
 DEFAULT_OUT = ROOT / "out" / "bench" / "sources" / "drama-3"
@@ -42,6 +41,28 @@ def assert_separate(out_dir: Path) -> None:
     """Отказать, если путь попадает в папку Silero, включая kseniya."""
     if out_dir.name.casefold() in SILERO_SPEAKERS:
         raise SystemExit(f"Эта папка занята Silero и не перезаписывается: {out_dir}")
+
+
+def load_lines() -> list[tuple[str, str]]:
+    """Реплики из lines.json. Silero отсюда не импортируется: torch на сервере не нужен."""
+    data = json.loads(LINES_PATH.read_text(encoding="utf-8"))
+    return [(str(row["id"]), str(row["text"])) for row in data]
+
+
+def cpu_threads() -> str:
+    """Не больше восьми. Дальше один поток генерации на этом сервере почти не быстрее."""
+    return str(min(8, os.cpu_count() or 2))
+
+
+def worker_argv(speech: Path) -> list[str]:
+    """Один worker на процессоре. Голос none, одно зерно, потоков не больше восьми."""
+    return [
+        str(speech), "worker", MODEL,
+        "--device", DEVICE,
+        "--threads", cpu_threads(),
+        "--voice", "none",
+        "--seed", str(SEED),
+    ]
 
 
 def spoken(text: str) -> str:
@@ -148,15 +169,27 @@ def _needs_audio(path: Path, force: bool) -> bool:
     return force or not path.is_file() or path.stat().st_size <= 44
 
 
-def synthesize_all(speech: Path, lines: list[tuple[str, str]], out_dir: Path, force: bool) -> int:
-    """Один процесс worker на все реплики: Q8 грузится один раз."""
+def _shown(path: Path) -> str:
+    """Путь от корня репозитория. Чужой каталог печатается как есть."""
+    try:
+        return path.resolve().relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def synthesize_all(lines: list[tuple[str, str]], out_dir: Path, force: bool) -> int:
+    """Один процесс worker на все реплики: Q8 грузится один раз.
+
+    Уже лежащие wav не требуют ни speech, ни свободных 48 ГиБ.
+    """
     if not any(_needs_audio(out_dir / f"{line_id}.wav", force) for line_id, _ in lines):
         for line_id, text in lines:
-            print(f"оставляю {(out_dir / f'{line_id}.wav').relative_to(ROOT).as_posix()}", flush=True)
+            print(f"оставляю {_shown(out_dir / f'{line_id}.wav')}", flush=True)
             (out_dir / f"{line_id}.txt").write_text(text + "\n", encoding="utf-8")
         return 0
+    require_free_ram(available_ram())
     proc = subprocess.Popen(
-        [str(speech), "worker", MODEL, "--device", DEVICE, "--voice", "none", "--seed", str(SEED)],
+        worker_argv(find_speech()),
         cwd=str(ROOT),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -176,7 +209,7 @@ def synthesize_all(speech: Path, lines: list[tuple[str, str]], out_dir: Path, fo
         for line_id, text in lines:
             dest = out_dir / f"{line_id}.wav"
             if not _needs_audio(dest, force):
-                print(f"оставляю {dest.relative_to(ROOT).as_posix()}", flush=True)
+                print(f"оставляю {_shown(dest)}", flush=True)
             else:
                 _send(proc, {
                     "type": "synthesize",
@@ -188,7 +221,7 @@ def synthesize_all(speech: Path, lines: list[tuple[str, str]], out_dir: Path, fo
                 pcm = _collect(proc, line_id)
                 _write_wav(dest, pcm, rate)
                 written += 1
-                print(f"{dest.relative_to(ROOT).as_posix()} {dest.stat().st_size}", flush=True)
+                print(f"{_shown(dest)} {dest.stat().st_size}", flush=True)
             dest.with_suffix(".txt").write_text(text + "\n", encoding="utf-8")
     finally:
         if proc.stdin is not None:
@@ -241,10 +274,9 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     out_dir = args.out.expanduser().resolve()
     assert_separate(out_dir)
-    require_free_ram(available_ram())
     lines = load_lines()
     out_dir.mkdir(parents=True, exist_ok=True)
-    written = synthesize_all(find_speech(), lines, out_dir, args.force)
+    written = synthesize_all(lines, out_dir, args.force)
     print(f"wav новых: {written}, всего реплик: {len(lines)}", flush=True)
 
 

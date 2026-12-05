@@ -7,6 +7,8 @@
 # Пустой HF_TOKEN пропускает PersonaPlex, пустой Telegram оставляет отправку выключенной.
 # Собирает CPU stack, получает модели перед своей ячейкой, снимает уже отработавшие,
 # если на диске тесно, прогоняет все статьи и сохраняет архив.
+# Без --turns сначала пишет kseniya, если wav ещё нет, и drama-3, пока серверы не занимают память.
+# Архив тогда содержит склейки dialogue-kseniya.wav и dialogue-drama-3.wav на каждую ячейку.
 # status только печатает out/bench/status.json и ничего не качает.
 # Вызов из корня, внутри tmux: bash scripts/cpu-demo.sh [run|status]
 set -euo pipefail

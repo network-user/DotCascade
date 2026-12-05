@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+import wave
 from pathlib import Path
+from unittest.mock import patch
 
 import bench.make_drama_sources as drama
 
@@ -31,6 +34,31 @@ class DramaSources(unittest.TestCase):
             drama.require_free_ram(4 * 1024 ** 3)
         drama.require_free_ram(60 * 1024 ** 3)
         drama.require_free_ram(None)
+
+    def test_worker_caps_threads_at_eight(self) -> None:
+        argv = drama.worker_argv(Path("speech"))
+        self.assertEqual(argv[1:3], ["worker", drama.MODEL])
+        self.assertEqual(argv[argv.index("--device") + 1], "cpu")
+        threads = int(argv[argv.index("--threads") + 1])
+        self.assertGreaterEqual(threads, 1)
+        self.assertLessEqual(threads, 8)
+
+    def test_existing_wavs_do_not_load_the_model(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "drama-3"
+            out.mkdir()
+            for line_id, _text in drama.load_lines():
+                path = out / f"{line_id}.wav"
+                with wave.open(str(path), "w") as handle:
+                    handle.setnchannels(1)
+                    handle.setsampwidth(2)
+                    handle.setframerate(16000)
+                    handle.writeframes(b"\x00\x00" * 160)
+            with patch.object(drama, "require_free_ram") as ram, patch.object(drama, "find_speech") as speech:
+                written = drama.synthesize_all(drama.load_lines(), out, False)
+        self.assertEqual(written, 0)
+        ram.assert_not_called()
+        speech.assert_not_called()
 
 
 if __name__ == "__main__":

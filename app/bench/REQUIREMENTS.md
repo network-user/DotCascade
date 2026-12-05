@@ -2,7 +2,7 @@
 
 ## Input recordings
 
-The prepared synthetic recordings are in `out/bench/sources/kseniya/01.wav` through `10.wav`. Their reference text is beside each WAV as a `.txt` file. The source phrases live in `app/bench/sources/lines.json`, and `app/bench/make_sources.py` creates the recordings. They are adult Silero voices with pitch adjustment, not child recordings. Masha's ten lines are one call. Each line names its own subject: a greeting, her name, whether he is real, the old doll and tea, love for the doll, kindergarten and princesses, a Barbie in a pink dress, pink shoes, the gift repeated, and thanks and goodbye. The article run uses this one voice so the models are compared on the same child. A second set of the same ten lines, for the 64 GB CPU server, is `out/bench/sources/drama-3`. `app/bench/make_drama_sources.py` speaks it with Drama 3 Q8 (`drama-3:q8_0`) on `--device cpu` and does not overwrite `kseniya`. F16 does not fit in 64 GB. The article default stays `kseniya`. The separate run is `bash scripts/cpu-demo.sh run --turns out/bench/sources/drama-3`. `out/bench/sources/qwen-serena` is a smaller Qwen3-TTS 1.7B take and is not that run.
+The prepared synthetic recordings are in `out/bench/sources/kseniya/01.wav` through `10.wav`. Their reference text is beside each WAV as a `.txt` file. The source phrases live in `app/bench/sources/lines.json`, and `app/bench/make_sources.py` creates the recordings. They are adult Silero voices with pitch adjustment, not child recordings. Masha's ten lines are one call. Each line names its own subject: a greeting, her name, whether he is real, the old doll and tea, love for the doll, kindergarten and princesses, a Barbie in a pink dress, pink shoes, the gift repeated, and thanks and goodbye. The same models are compared on the same lines. `bash scripts/cpu-demo.sh` with no `--turns` hears two conversations: `out/bench/sources/kseniya` and `out/bench/sources/drama-3`. `app/bench/make_drama_sources.py` speaks the second set with Drama 3 Q8 (`drama-3:q8_0`) on `--device cpu` before llama and `speech serve` start, and does not overwrite `kseniya`. F16 does not fit in 64 GB. An explicit `--turns` or `BENCH_TURNS` keeps that one folder. `out/bench/sources/qwen-serena` is a smaller Qwen3-TTS 1.7B take and is not that run.
 
 The default card is `app/bench/demo-card.json`. `persona/call.json` is not used or overwritten by the CPU article run.
 
@@ -36,17 +36,20 @@ The host that was available is a Timeweb Moscow AMD EPYC-Rome VM: 8 cores, 62 Gi
 
 One command starts the CPU stack, prepares inputs, runs every eligible article cell and writes a unique output folder at `out/bench/runs/<run_id>/`:
 
-1. Haru 4B Q8_0 speech-to-speech.
-2. Haru 4B Q4_K speech-to-speech.
-3. Qwen3-Omni 30B-A3B speech-to-speech, conditional on preflight.
-4. NVIDIA PersonaPlex, if `HF_TOKEN` is set and `libopus` is installed.
-5. Kyutai Moshi, file mode, batch size 1.
-6. Qwen2.5-Omni 3B.
-7. Freeze-Omni with Qwen2-7B-Instruct. Its official script calls CUDA.
-8. GigaAM v4 RNN-T, Qwen3-4B Q4, Silero `eugene`.
-9. GigaAM v4 CTC, Qwen3-4B Q4, Silero `eugene`.
-10. GigaAM Multilingual v2 RNN-T, Qwen3-4B Q4, Silero `eugene`.
-11. Qwen3-ASR 0.6B, Qwen3-4B Q4, Silero `eugene`.
+1. Haru 4B F16 speech-to-speech.
+2. Haru 4B Q8_0 speech-to-speech.
+3. Haru 4B Q4_K speech-to-speech.
+4. Qwen3-Omni 30B-A3B speech-to-speech, conditional on preflight.
+5. NVIDIA PersonaPlex, if `HF_TOKEN` is set and `libopus` is installed.
+6. Kyutai Moshi, file mode, batch size 1.
+7. Qwen2.5-Omni 3B.
+8. Freeze-Omni with Qwen2-7B-Instruct. Its official script calls CUDA.
+9. GigaAM v4 RNN-T, Qwen3-4B Q4, Qwen3-TTS `uncle_fu`.
+10. GigaAM v4 CTC, Qwen3-4B Q4, Qwen3-TTS `uncle_fu`.
+11. GigaAM Multilingual v2 RNN-T, Qwen3-4B Q4, Qwen3-TTS `uncle_fu`.
+12. Qwen3-ASR 0.6B, Qwen3-4B Q4, Qwen3-TTS `uncle_fu`.
+
+Those four CPU cascades use `qwen:uncle_fu` from Qwen3-TTS 1.7B Q6, with the same seed and grandfather instructions as the call. Silero `eugene` stays on the GPU profiles. Speech-to-speech cells speak with their own models. On the two default sets the journal has 240 rows, twelve cells times twenty turns. Each cell stitches `audio/<cell>/dialogue-kseniya.wav` and `audio/<cell>/dialogue-drama-3.wav`. `speech serve` on this profile loads `haru-4b:q8_0` and `qwen3-tts-1.7b:q6_k` on the CPU, at most 8 threads.
 
 The four cascades keep context across turns within each conversation. Haru and the other speech-to-speech cells handle each WAV independently. Qwen3-Omni downloads only after the host has at least 128 GiB total RAM and 96 GiB available RAM, and only just before its cell if at least 100 GiB is free. On the current 64 GiB cpu-i5 profile it records a per-turn `skipped` result and downloads no Omni weights. PersonaPlex is `skipped` without `HF_TOKEN` or `libopus`. Moshi is `skipped` without `libopus`. Each heavy speech-to-speech model is downloaded immediately before its own cell. If free space is below that download's budget, or below 8 GiB before any later cell, weights and virtual environments of cells that have already finished are deleted. Qwen3-4B, Silero, GigaAM, Qwen3-ASR, the cascade environment, llama.cpp and the result files stay. If the disk is still short after that, the cell is `skipped` and its weights are not downloaded. A `skipped` cell does not fail the profile.
 
@@ -61,7 +64,7 @@ The profile is `gpu-4090`. On ten default lines it writes 140 rows:
 1. Haru 4B Q8_0, Q6_K, Q5_K and Q4_K.
 2. Qwen3-Omni 30B-A3B. The bf16 weights do not fit in 24 GiB, so 16 GiB stay on the card and the remaining layers stay in RAM. The cell is skipped below 128 GiB total RAM, 64 GiB available RAM, 20 GiB of VRAM or 100 GiB of free disk.
 3. PersonaPlex, Moshi, Qwen2.5-Omni 3B and Freeze-Omni, the same skip rules as the CPU run. Freeze-Omni calls CUDA, so on this host it is a real cell rather than an expected failure.
-4. The four Silero cascades from the CPU run, then GigaAM v4 RNN-T with Qwen3-4B Q4 and the Qwen voice `uncle_fu`.
+4. The four Silero `eugene` cascades, then GigaAM v4 RNN-T with Qwen3-4B Q4 and the Qwen voice `uncle_fu`.
 
 llama.cpp and `speech serve` stay down until the first cascade cell. On a 24 GiB card they would otherwise sit in VRAM beside Haru and the 16 GiB Qwen3-Omni budget. The cascade then loads `qwen3-tts-1.7b:q6_k`, `qwen3-asr-0.6b` and `silero-vad` on the GPU, and llama.cpp loads Qwen3-4B Q4 with every layer on the GPU. The archive name is `gpu-4090-results.zip`. The script copies its own output to `out/bench/gpu-setup.log` after the token prompts, so the token itself is not written there. It also installs `libsndfile1` and stops if cmake, ffmpeg, libopus, libsndfile or the Vulkan headers are still missing. The default Silero lines are synthesized by the cascade virtualenv, which has torch. The Qwen3-4B download resumes from `models/Qwen3-4B-Q4_K_M.gguf.part`. Server ports are chosen when llama and speech actually start.
 

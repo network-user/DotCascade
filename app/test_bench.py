@@ -64,7 +64,7 @@ class SpeechServeTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--device") + 1], "cpu")
         self.assertEqual(argv[argv.index("--threads") + 1], "8")
         self.assertEqual(argv[argv.index("--talk.language") + 1], "ru")
-        self.assertNotIn("qwen3-tts-1.7b:q6_k", argv)
+        self.assertIn("qwen3-tts-1.7b:q6_k", argv)
 
     def test_gpu_page_does_not_load_haru(self) -> None:
         argv = speech_serve_argv(Path("speech"), 8091, on_gpu=True, threads=8)
@@ -105,8 +105,14 @@ class CatalogTests(unittest.TestCase):
         catalog = load_catalog()
         ordered = [run["id"] for run in order_runs(runs_for(catalog, "cpu-i5"), CPU_ARTICLE_RUNS)]
         self.assertEqual(ordered, list(CPU_ARTICLE_RUNS))
-        self.assertLess(ordered.index("haru-q8"), ordered.index("cascade-gigaam-rnnt-qwen4b-silero"))
-        self.assertLess(ordered.index("freeze-omni"), ordered.index("cascade-gigaam-rnnt-qwen4b-silero"))
+        self.assertLess(ordered.index("haru-q8"), ordered.index("cascade-gigaam-rnnt-qwen4b-ded"))
+        self.assertLess(ordered.index("freeze-omni"), ordered.index("cascade-gigaam-rnnt-qwen4b-ded"))
+        catalog_runs = {run["id"]: run for run in catalog["runs"]}
+        for run_id in CPU_ARTICLE_RUNS:
+            if run_id.startswith("cascade-"):
+                self.assertEqual(catalog_runs[run_id]["voice"], "qwen:uncle_fu")
+                self.assertEqual(catalog_runs[run_id]["profiles"], ["cpu-i5"])
+        self.assertNotIn("cpu-i5", catalog_runs["cascade-gigaam-rnnt-qwen4b-silero"]["profiles"])
 
     def test_gpu_4090_adds_the_planned_cells(self) -> None:
         catalog = load_catalog()

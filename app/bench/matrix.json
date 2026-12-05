@@ -37,7 +37,7 @@
       "id": "cascade-gigaam-rnnt-qwen4b-silero",
       "kind": "cascade",
       "title": "GigaAM v4 RNN-T, Qwen3-4B, Silero eugene",
-      "profiles": ["local", "cpu-i5", "gpu-instance", "gpu-4090"],
+      "profiles": ["local", "gpu-instance", "gpu-4090"],
       "asr": "gigaam:v4_rnnt",
       "text_model": "qwen3-4b",
       "voice": "silero:eugene"
@@ -46,7 +46,7 @@
       "id": "cascade-gigaam-ctc-qwen4b-silero",
       "kind": "cascade",
       "title": "GigaAM v4 CTC, Qwen3-4B, Silero eugene",
-      "profiles": ["local", "cpu-i5", "gpu-instance", "gpu-4090"],
+      "profiles": ["local", "gpu-instance", "gpu-4090"],
       "asr": "gigaam:v4_ctc",
       "text_model": "qwen3-4b",
       "voice": "silero:eugene"
@@ -55,7 +55,7 @@
       "id": "cascade-gigaam-multi-qwen4b-silero",
       "kind": "cascade",
       "title": "GigaAM multilingual v2, Qwen3-4B, Silero eugene",
-      "profiles": ["local", "cpu-i5", "gpu-instance", "gpu-4090"],
+      "profiles": ["local", "gpu-instance", "gpu-4090"],
       "asr": "gigaam:multilingual_v2_rnnt",
       "text_model": "qwen3-4b",
       "voice": "silero:eugene"
@@ -64,7 +64,7 @@
       "id": "cascade-qwen-asr-qwen4b-silero",
       "kind": "cascade",
       "title": "Qwen3-ASR 0.6B, Qwen3-4B, Silero eugene",
-      "profiles": ["local", "cpu-i5", "gpu-instance", "gpu-4090"],
+      "profiles": ["local", "gpu-instance", "gpu-4090"],
       "asr": "speech:qwen3-asr",
       "text_model": "qwen3-4b",
       "voice": "silero:eugene"
@@ -75,6 +75,42 @@
       "title": "GigaAM v4 RNN-T, Qwen3-4B, Qwen uncle_fu",
       "profiles": ["local", "gpu-instance", "gpu-4090"],
       "asr": "gigaam:v4_rnnt",
+      "text_model": "qwen3-4b",
+      "voice": "qwen:uncle_fu"
+    },
+    {
+      "id": "cascade-gigaam-rnnt-qwen4b-ded",
+      "kind": "cascade",
+      "title": "GigaAM v4 RNN-T, Qwen3-4B, Qwen uncle_fu",
+      "profiles": ["cpu-i5"],
+      "asr": "gigaam:v4_rnnt",
+      "text_model": "qwen3-4b",
+      "voice": "qwen:uncle_fu"
+    },
+    {
+      "id": "cascade-gigaam-ctc-qwen4b-ded",
+      "kind": "cascade",
+      "title": "GigaAM v4 CTC, Qwen3-4B, Qwen uncle_fu",
+      "profiles": ["cpu-i5"],
+      "asr": "gigaam:v4_ctc",
+      "text_model": "qwen3-4b",
+      "voice": "qwen:uncle_fu"
+    },
+    {
+      "id": "cascade-gigaam-multi-qwen4b-ded",
+      "kind": "cascade",
+      "title": "GigaAM multilingual v2, Qwen3-4B, Qwen uncle_fu",
+      "profiles": ["cpu-i5"],
+      "asr": "gigaam:multilingual_v2_rnnt",
+      "text_model": "qwen3-4b",
+      "voice": "qwen:uncle_fu"
+    },
+    {
+      "id": "cascade-qwen-asr-qwen4b-ded",
+      "kind": "cascade",
+      "title": "Qwen3-ASR 0.6B, Qwen3-4B, Qwen uncle_fu",
+      "profiles": ["cpu-i5"],
+      "asr": "speech:qwen3-asr",
       "text_model": "qwen3-4b",
       "voice": "qwen:uncle_fu"
     },

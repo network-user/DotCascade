@@ -1,5 +1,8 @@
 """Одна команда демо-прогона cpu-i5 после клона. Сервер не арендует.
 
+Без --turns и без BENCH_TURNS прогон слышит kseniya и drama-3 и клеит два разговора.
+Явный вход оставляет только его. На CPU серверы поднимаются после записи обоих наборов.
+
 Из каталога app:
     python -m bench.cpu_demo
     python -m bench.cpu_demo status
@@ -19,6 +22,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from bench.article_sources import ArticleSourcesError, write_article_manifest
 from bench.audio_inputs import AudioInputError, PreparedInputs, SUPPORTED_EXTENSIONS, prepare_inputs
 from bench.archive_send import pack_results
 from bench.catalog import CPU_ARTICLE_RUNS, load_catalog, runs_for
@@ -40,6 +44,7 @@ RUNS_DIR = Path(os.environ.get("BENCH_RUNS_DIR") or (REPO_ROOT / "out" / "bench"
 DEFAULT_CARD = REPO_ROOT / "app" / "bench" / "demo-card.json"
 DEFAULT_TURNS = REPO_ROOT / "out" / "bench" / "sources" / "kseniya"
 SOURCES_SCRIPT = REPO_ROOT / "app" / "bench" / "make_sources.py"
+DRAMA_SCRIPT = REPO_ROOT / "app" / "bench" / "make_drama_sources.py"
 PROFILE = "cpu-i5"
 ARTICLE_RUNS = CPU_ARTICLE_RUNS
 LABEL = "cpu-demo"
@@ -150,6 +155,37 @@ def _prepare_turns(source: Path, *, generate_default: bool) -> str | None:
     if source.is_dir() and _has_supported_audio(source):
         return None
     return f"Генератор не создал аудио в {source}"
+
+
+def _prepare_article_sources() -> str | None:
+    """Пишет kseniya, если её ещё нет, затем drama-3 и article.json.
+
+    Вызов идёт до серверов. Папку kseniya с уже лежащими wav скрипт не пересинтезирует.
+    Ошибка второго набора останавливает штатный прогон, а не подменяет его одной беседой.
+    """
+    problem = _prepare_turns(DEFAULT_TURNS, generate_default=True)
+    if problem:
+        return problem
+    if not DRAMA_SCRIPT.is_file():
+        return f"Нет скрипта генерации реплик: {DRAMA_SCRIPT}"
+    try:
+        completed = subprocess.run(
+            [sys.executable, str(DRAMA_SCRIPT)],
+            cwd=str(REPO_ROOT),
+            check=False,
+        )
+    except OSError as exc:
+        return f"Не запустился make_drama_sources.py: {exc}"
+    if completed.returncode != 0:
+        return f"make_drama_sources.py завершился с кодом {completed.returncode}"
+    drama = DEFAULT_TURNS.parent / "drama-3"
+    if not _has_supported_audio(drama):
+        return f"Генератор не создал аудио в {drama}"
+    try:
+        write_article_manifest(DEFAULT_TURNS.parent)
+    except (OSError, ArticleSourcesError) as exc:
+        return f"Не записался manifest двух наборов: {exc}"
+    return None
 
 
 def _input_problem(source: Path, manifest: Path | None, *, generate_default: bool) -> str | None:
@@ -456,11 +492,25 @@ def _run(
             _report_cell(board, creds, sent, row)
 
         try:
-            if os.environ.get("BENCH_PREPARE") == "1":
+            if generate_default and os.environ.get("BENCH_PREPARE") == "1":
+                stack = cpu_prepare.prepare(
+                    board, log_dir=OUT_DIR / "server-logs", start_servers=False,
+                )
+            if generate_default:
+                problem = _prepare_article_sources()
+                if problem is None:
+                    manifest = (DEFAULT_TURNS.parent / "article.json").resolve()
+                    turns = manifest.parent
+            elif os.environ.get("BENCH_PREPARE") == "1":
                 stack = cpu_prepare.prepare(board, log_dir=OUT_DIR / "server-logs")
-            problem = _prepare_turns(turns, generate_default=generate_default)
+            if problem is None and stack is not None and getattr(stack, "launch_after_sources", False):
+                cpu_prepare.ensure_servers()
             if problem is not None:
                 raise AudioInputError(problem)
+            if not generate_default:
+                problem = _prepare_turns(turns, generate_default=False)
+                if problem is not None:
+                    raise AudioInputError(problem)
             auto_vad = turns.is_file() and turns.name.lower() != "manifest.json" and not no_vad
             prepared = prepare_inputs(
                 turns,

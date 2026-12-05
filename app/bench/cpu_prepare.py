@@ -32,7 +32,14 @@ QWEN_GGUF_URL = (
 )
 QWEN_GGUF_BYTES = 2497280256
 QWEN_GGUF_SHA256 = "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
-SPEECH_PULL = ("haru-4b", "haru-4b:q8_0", "haru-4b:q4_k", "qwen3-asr-0.6b", "silero-vad")
+SPEECH_PULL = (
+    "haru-4b",
+    "haru-4b:q8_0",
+    "haru-4b:q4_k",
+    "qwen3-tts-1.7b:q6_k",
+    "qwen3-asr-0.6b",
+    "silero-vad",
+)
 SPEECH_PULL_GPU = (
     "haru-4b:q8_0",
     "haru-4b:q6_k",
@@ -96,6 +103,9 @@ class Stack:
         # пока серверы нельзя сажать на карту рядом с Haru и Qwen3-Omni.
         # Порты выбираются в момент старта: заранее занятый ephemeral-порт за часы загрузок успевает уйти.
         self.pending: tuple[object, Path | None, Path | None, Path | None, list[str]] | None = None
+        # CPU-статья ставит это, когда серверы надо поднять после записи drama-3.
+        # На Vulkan флаг остаётся ложным: серверы ждут первый каскад.
+        self.launch_after_sources = False
 
     def spawn(
         self,
@@ -137,8 +147,11 @@ class Stack:
             _ACTIVE_STACK = None
 
 
-def prepare(board, log_dir: Path | None = None) -> Stack:
+def prepare(board, log_dir: Path | None = None, *, start_servers: bool = True) -> Stack:
     """Собирает бинарники, качает общие веса и поднимает серверы.
+
+    start_servers=False на CPU не сажает llama и speech в память: Drama 3 Q8
+    грузится раньше, пока свободно около 60 ГБ. Вызов ensure_servers поднимает их после.
 
     Тяжёлые speech-to-speech качаются перед своей ячейкой. Ошибка одной общей модели не обрывает остальные.
     """
@@ -175,15 +188,25 @@ def prepare(board, log_dir: Path | None = None) -> Stack:
     llama = _step(board, "llama-build", _ensure_llama, notes)
     # На 24 ГБ llama и speech serve не сидят рядом с Haru Q8 и Qwen3-Omni.
     # Каскад в статье последний, поэтому на Vulkan серверы ждут его.
+    # На CPU их так же откладывает штатный прогон: сначала два набора реплик.
     global _ACTIVE_STACK
-    if accel == "vulkan":
+    if accel == "vulkan" or not start_servers:
         stack.pending = (board, speech, llama, page_python, notes)
-        board.update(
-            "servers",
-            "pending",
-            "llama, speech и страница стартуют перед первым каскадом",
-        )
-        print("cpu-prepare: GPU servers wait until the first cascade", file=sys.stderr)
+        stack.launch_after_sources = accel != "vulkan" and not start_servers
+        if accel == "vulkan":
+            board.update(
+                "servers",
+                "pending",
+                "llama, speech и страница стартуют перед первым каскадом",
+            )
+            print("cpu-prepare: GPU servers wait until the first cascade", file=sys.stderr)
+        else:
+            board.update(
+                "servers",
+                "pending",
+                "серверы после наборов реплик, пока Drama 3 Q8 занимает память",
+            )
+            print("cpu-prepare: CPU servers wait until both source sets are written", file=sys.stderr)
     else:
         _launch_servers(board, stack, speech, llama, page_python, notes)
     _ACTIVE_STACK = stack
@@ -828,17 +851,18 @@ def _start_llama(board, stack: Stack, llama: Path, port: int, notes: list[str]) 
 def speech_serve_argv(speech: Path, port: int, *, on_gpu: bool, threads: int) -> list[str]:
     """Аргументы speech serve для страницы.
 
-    На CPU рядом с распознаванием держится Haru-4B Q8_0: файл 6.62 ГБ, пик с кэшем
-    на час около 6.9 ГБ, в 64 ГБ это помещается. Потоков не больше 8: дальше один
-    поток генерации почти не быстрее. Прогрев выключен, чтобы статья не ждала
-    первый кадр до ячеек; его оплачивает первый разговор.
+    На CPU рядом с распознаванием держатся Haru-4B Q8_0 и Qwen3-TTS 1.7B Q6.
+    Haru: файл 6.62 ГБ, пик с кэшем на час около 6.9 ГБ. Qwen Q6 около 2 ГБ.
+    Вместе с распознаванием это помещается в 64 ГБ. Q6, а не Q8: на процессоре
+    уже этот тип говорит Деда Мороза, и он меньше гоняет память. Потоков не
+    больше 8. Прогрев выключен, чтобы статья не ждала первый кадр до ячеек.
     """
     if on_gpu:
         # На GPU сервер держит и синтез: каскад с голосом Qwen иначе нечем озвучить.
         models = ["qwen3-tts-1.7b:q6_k", "qwen3-asr-0.6b", "silero-vad"]
         device = ["--device", "gpu"]
     else:
-        models = ["haru-4b:q8_0", "qwen3-asr-0.6b", "silero-vad"]
+        models = ["haru-4b:q8_0", "qwen3-tts-1.7b:q6_k", "qwen3-asr-0.6b", "silero-vad"]
         device = [
             "--device", "cpu",
             "--threads", str(max(1, min(8, threads))),
