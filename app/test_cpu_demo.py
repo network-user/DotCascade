@@ -335,6 +335,45 @@ class CpuDemoTests(unittest.TestCase):
         self.assertNotIn(token, details)
         self.assertIn("***", details)
 
+    def test_one_resource_skip_is_one_telegram(self) -> None:
+        cpu_demo._REPORTED_SKIPS.clear()
+        board = cpu_demo.StatusBoard.__new__(cpu_demo.StatusBoard)
+        board.update = lambda *args, **kwargs: None
+        rows = [
+            {
+                "run": "qwen3-omni-cpu",
+                "turn": f"{index:02d}.wav",
+                "status": "skipped",
+                "error": "RAM 62.8 GiB total, нужно не менее 128 GiB; веса не скачивались",
+                "reference_text": f"реплика {index}",
+            }
+            for index in (5, 6)
+        ]
+        with patch.object(cpu_demo, "notify") as notify, patch.object(cpu_demo, "send_file"):
+            for row in rows:
+                cpu_demo._report_cell(board, ("token", "1"), set(), row)
+        self.assertEqual(len(notify.call_args_list), 1)
+        text = notify.call_args_list[0].args[0]
+        self.assertIn("Ячейка qwen3-omni-cpu: skipped", text)
+        self.assertIn("62.8 GiB", text)
+        self.assertNotIn("Эталон", text)
+
+    def test_adaptation_plan_names_the_omni_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            card = Path(tmp) / "card.json"
+            card.write_text('{"language": "ru"}', encoding="utf-8")
+            facts = {"cpu": "AMD EPYC-Rome", "cpus": 8, "mem_total_kb": int(62.8 * 1024 * 1024), "python": "3.14.4"}
+            with patch.object(cpu_demo, "host_facts", return_value=facts), patch.dict(
+                os.environ,
+                {"BENCH_QWEN3_OMNI_SKIP_REASON": "RAM 62.8 GiB total, нужно не менее 128 GiB", "HF_TOKEN": ""},
+                clear=False,
+            ):
+                text = cpu_demo._adaptation_plan(card)
+        self.assertIn("AMD EPYC-Rome", text)
+        self.assertIn("Qwen3-Omni пропущен", text)
+        self.assertIn("PersonaPlex будет пропущен", text)
+        self.assertIn("язык карточки ru", text)
+
     def test_default_lines_use_the_cascade_python(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

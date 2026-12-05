@@ -43,6 +43,8 @@ ARTICLE_RUNS = CPU_ARTICLE_RUNS
 LABEL = "cpu-demo"
 ARCHIVE_NAME = "cpu-i5-results.zip"
 IDLE_STATUS = '{"state":"idle","events":[]}'
+# Один и тот же пропуск по ресурсам не шлётся в Telegram на каждую реплику.
+_REPORTED_SKIPS: set[tuple[str, str]] = set()
 TELEGRAM_SKIPPED = "Нет TELEGRAM_BOT_TOKEN или TELEGRAM_CHAT_ID"
 
 
@@ -270,8 +272,46 @@ def _cell_detail(row: object, token: str) -> str:
     return redact(detail, token)
 
 
+def _adaptation_plan(card_path: Path) -> str:
+    """Что эта машина меняет в прогоне. Решение принимается до ячеек."""
+    facts = host_facts()
+    cores = facts.get("affinity_cpus") or facts.get("cpus")
+    cpu = facts.get("cpu") or facts.get("platform") or "процессор не прочитан"
+    total_kb = facts.get("mem_total_kb")
+    ram = f"{int(total_kb) / (1024 * 1024):.1f} ГиБ" if isinstance(total_kb, int) else "не прочитана"
+    language = "ru"
+    try:
+        raw = json.loads(Path(card_path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        raw = None
+    if isinstance(raw, dict) and str(raw.get("language") or "").strip():
+        language = str(raw["language"]).strip()
+    lines = [
+        f"Машина: {cpu}, ядер {cores}, RAM {ram}, Python {facts.get('python')}.",
+        "Подстройка до ячеек:",
+        f"- Haru получает язык карточки {language}. language=auto вместе с карточкой speech.cpp не принимает.",
+    ]
+    omni = os.environ.get("BENCH_QWEN3_OMNI_SKIP_REASON", "").strip()
+    if omni:
+        lines.append(f"- Qwen3-Omni пропущен до скачивания: {omni}")
+    else:
+        lines.append("- Qwen3-Omni по памяти запускается.")
+    if not os.environ.get("HF_TOKEN", "").strip():
+        lines.append("- PersonaPlex будет пропущен: HF_TOKEN пустой.")
+    lines.append("- Остальные ячейки запускаются. Новый запуск считает их заново и не удаляет уже скачанные веса.")
+    return "\n".join(lines)
+
+
 def _cell_notice(row: object, stage: str, status: str) -> str:
     """Сообщение в Telegram: статус и сами реплики, если они уже есть."""
+    if status == "skipped":
+        run = _row_field(row, "run") or stage
+        reason = _clip(_row_field(row, "error"), 300)
+        lines = [f"Ячейка {run}: skipped"]
+        if reason:
+            lines.append(reason)
+        lines.append("Остальные реплики этой ячейки записаны так же, отдельным сообщением не дублируются.")
+        return "\n".join(lines)
     lines = [f"Ячейка {stage}: {status}"]
     reference = _clip(_row_field(row, "reference_text"), 240)
     heard = _clip(_row_field(row, "user_text"), 240)
@@ -332,6 +372,11 @@ def _report_cell(board: StatusBoard, creds: tuple[str, str] | None, sent: set[Pa
     board.update(stage, status, _cell_detail(row, token))
     if creds is None:
         return
+    if status == "skipped":
+        key = (_row_field(row, "run") or stage, _row_field(row, "error"))
+        if key in _REPORTED_SKIPS:
+            return
+        _REPORTED_SKIPS.add(key)
     try:
         _notify(_cell_notice(row, stage, status), creds, board)
         _send_row_audio(row, creds, board, stage, sent)
@@ -350,6 +395,7 @@ def _run(
     if _sensitive_path(RUNS_DIR):
         print(f"{LABEL}: results path is excluded by the local file-safety rules", file=sys.stderr)
         return 2
+    _REPORTED_SKIPS.clear()
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
     OUT_DIR = RUNS_DIR / run_id
     ARCHIVE_DIR = REPO_ROOT / "out" / "bench" / "archive" / run_id
@@ -424,6 +470,12 @@ def _run(
             _write_run_metadata(
                 run_id, started_utc, turns, card, manifest, prepared, state="running",
             )
+            if os.environ.get("BENCH_PREPARE") == "1":
+                plan = _adaptation_plan(card)
+                print(plan, file=sys.stderr)
+                board.update("plan", "ok", _clip(plan, 400))
+                if creds is not None:
+                    _notify(plan, creds, board)
             code = execute(
                 PROFILE, prepared.staging_dir, card, OUT_DIR,
                 allow_missing=False, on_cell=on_cell, run_ids=ARTICLE_RUNS,
