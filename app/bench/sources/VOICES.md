@@ -11,3 +11,5 @@ xenia, kseniya и baya выше по тембру и ближе к «ребён�
 aidar и eugene - взрослые мужские. Они годны как контраст, не как ребёнок.
 
 Файлы лежат в `out/bench/sources/<диктор>/<id>.wav`. Прогон по умолчанию берёт папку `kseniya`. Другую папку задаёт `BENCH_TURNS`.
+
+Второй набор тех же десяти фраз: `out/bench/sources/qwen-serena`. Его пишет `make_qwen_sources.py` голосом Qwen3-TTS 1.7B `serena` (тёплый молодой женский, родной язык китайский), язык запроса `ru`. Это не запись человека и не детский голос. Папки Silero, включая `kseniya`, скрипт не перезаписывает. Отдельный прогон: `bash scripts/cpu-demo.sh run --turns out/bench/sources/qwen-serena`.
