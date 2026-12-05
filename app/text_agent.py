@@ -94,7 +94,8 @@ _MAX_EXTRA = 1000
 _MAX_TOKEN = 512
 _MAX_BODY = 512 * 1024
 _LIST_TIMEOUT = 20
-_LOCAL_CHAT_TIMEOUT = 180
+# Локальная модель на CPU отвечает дольше, чем на видеокарте. Ход ждёт текст целиком.
+_LOCAL_CHAT_TIMEOUT = 900
 _REMOTE_CHAT_TIMEOUT = 45
 _UI_FORBIDDEN = 0x1
 

@@ -3,6 +3,9 @@
 // binary message, the text the model began to say in it going before it as a `text` event. The frames play as they
 // come, each after the one before; a frame computed late plays late, and a conversation that falls more than a second
 // behind stops, as speech talk --live does.
+//
+// A turn call does not use that clock. It sends one frame, waits for the model's frame, and plays the reply only after
+// the utterance has been heard. A CPU step is longer than Haru's 133 ms frame, so the live clock would stop the call.
 
 import { ServerError } from './api.js';
 import { floats, pcm16 } from './wav.js';
@@ -26,15 +29,36 @@ export class Dialogue {
   #said;
   #closing = false;
   #started = false;
+  /** When set, frames wait for exchange() instead of playing against the microphone clock. */
+  #turn = false;
+  #inbox = [];
+  #waiters = [];
+  #promptWait = null;
 
   /**
    * `said(samples, rate, time, text)` is called with each frame of the model as it is scheduled to play at `time` on
    * the clock of performance.now() in seconds, and `failed(e)` once, on the first failure after the conversation started,
    * after which it has ended.
    */
-  constructor(said, failed) {
+  constructor(said, failed, turn = false) {
     this.#said = said;
     this.#failed = failed;
+    this.#turn = turn;
+  }
+
+  /** Samples in one frame the model takes and answers. */
+  get frame() {
+    return this.#frame;
+  }
+
+  /** Whether a model frame has arrived and exchange() has not taken it yet. */
+  hasReady() {
+    return this.#inbox.length > 0;
+  }
+
+  /** The next frame already arrived, or null. */
+  takeReady() {
+    return this.#inbox.shift() || null;
   }
 
   /** The model's rate, at which push() takes the microphone's samples. */
@@ -59,7 +83,7 @@ export class Dialogue {
       this.#ended = { resolve: () => {}, reject };
       socket.addEventListener('message', (event) => {
         if (typeof event.data !== 'string') {
-          this.#play(floats(event.data));
+          this.#deliver(floats(event.data));
           return;
         }
         const message = JSON.parse(event.data);
@@ -72,6 +96,7 @@ export class Dialogue {
           this.#text = message.text;
         } else if (message.type === 'end') {
           this.#closing = true;
+          this.#rejectWaiters(new DOMException('The conversation was stopped.', 'AbortError'));
           this.#ended.resolve(message);
         } else if (message.type === 'error') {
           this.#fail(new ServerError(400, message.error));
@@ -87,6 +112,70 @@ export class Dialogue {
       socket.send(JSON.stringify({ type: 'start', ...options }));
     });
     return started;
+  }
+
+  /**
+   * Resolves once the prompt's frame has arrived. The server sends that frame after `started`, before any audio
+   * from the page.
+   */
+  waitForPrompt() {
+    if (this.#inbox.length) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#promptWait = null;
+        reject(new Error('Haru did not send its first frame within 180 s.'));
+      }, 180000);
+      this.#promptWait = {
+        resolve: () => {
+          clearTimeout(timer);
+          this.#promptWait = null;
+          resolve();
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          this.#promptWait = null;
+          reject(error);
+        },
+      };
+    });
+  }
+
+  /**
+   * Sends one frame and resolves with the model's frame, `{samples, text}`. The live clock does not apply: the caller
+   * waits here until the model has computed the frame.
+   */
+  exchange(samples) {
+    if (!this.#socket || this.#socket.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error('The conversation is not open.'));
+    }
+    if (this.#frame && samples.length !== this.#frame) {
+      return Promise.reject(new Error(`Haru takes frames of ${this.#frame} samples.`));
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#waiters = this.#waiters.filter((waiter) => waiter.reject !== reject);
+        reject(new Error('Haru did not answer a frame within 180 s.'));
+      }, 180000);
+      this.#waiters.push({ resolve, reject, timer });
+      try {
+        this.#socket.send(pcm16(samples));
+      } catch (e) {
+        clearTimeout(timer);
+        this.#waiters = this.#waiters.filter((waiter) => waiter.reject !== reject);
+        reject(e);
+      }
+    });
+  }
+
+  /** Plays one model frame now, after the audio already scheduled. */
+  play(samples, text) {
+    this.#text = text || '';
+    this.#play(samples);
+  }
+
+  /** Whether scheduled audio is still playing. */
+  playing() {
+    return !!this.#context && this.#end > this.#context.currentTime + 0.03;
   }
 
   /** Sends the microphone's samples at the model's rate, and stops the conversation once it has fallen behind. */
@@ -116,8 +205,34 @@ export class Dialogue {
   /** Ends the conversation at once, without waiting for the server; an open() or a hangUp() under way rejects. */
   abort() {
     this.#closing = true;
+    this.#rejectWaiters(new DOMException('The conversation was stopped.', 'AbortError'));
     this.#ended?.reject(new DOMException('The conversation was stopped.', 'AbortError'));
     this.#release();
+  }
+
+  #deliver(samples) {
+    if (!this.#turn) {
+      this.#play(samples);
+      return;
+    }
+    const frame = { samples, text: this.#text };
+    this.#text = '';
+    const waiter = this.#waiters.shift();
+    if (waiter) {
+      clearTimeout(waiter.timer);
+      waiter.resolve(frame);
+      return;
+    }
+    this.#inbox.push(frame);
+    this.#promptWait?.resolve();
+  }
+
+  #rejectWaiters(error) {
+    for (const waiter of this.#waiters.splice(0)) {
+      clearTimeout(waiter.timer);
+      waiter.reject(error);
+    }
+    this.#promptWait?.reject(error);
   }
 
   #play(samples) {
@@ -139,6 +254,7 @@ export class Dialogue {
   #fail(e) {
     if (this.#closing) return;
     this.#closing = true;
+    this.#rejectWaiters(e);
     this.#release();
     this.#ended?.reject(e);
     // A failure before the conversation started rejects open() alone.

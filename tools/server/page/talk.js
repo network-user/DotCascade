@@ -7,22 +7,24 @@ import { Recorder } from './audio.js';
 import { AudioInput } from './audio-input.js';
 import { DedCall } from './ded-call.js';
 import { Dialogue } from './dialogue.js';
+import { runHaruCall } from './haru-turn.js';
 import { OptionForm, withServerDefaults } from './options.js';
 import { TalkView } from './talk-view.js';
 
 const $ = (id) => document.getElementById(id);
 
-/** How often the microphone of a Haru call is sent. */
-const TICK_MS = 100;
 const MODE_KEY = 'dotcascade talk mode';
 const CASCADE_HINT = 'Фраза уходит в распознавание, текстовая модель отвечает, голос её произносит. Haru не нужна.';
-const HARU_HINT = 'Одна модель слушает и говорит сама. Её надо загрузить выше, и нужны наушники. На слабой машине оставьте каскад.';
+const HARU_HINT = 'Одна модель слушает и говорит сама. Фраза сначала заканчивается, потом Haru думает и отвечает целиком. На процессоре это может занять время. Нужны наушники.';
 
 /** Карточка Haru, пока список пресетов не приехал. Основной пресет — Дед Мороз. */
 const OPENING_CARD = {
   name: 'Дед Мороз',
   language: 'ru',
   speak_first: true,
+  gender: 'male',
+  relationship: 'Добрый волшебный друг ребёнка',
+  situation: 'Тёплый новогодний звонок с ребёнком.',
   persona:
     'Ты Дед Мороз. Говоришь по-русски, тепло и коротко, как добрый дедушка по телефону. ' +
     'Иногда «Хо-хо-хо». Одно или два предложения и не больше одного вопроса. ' +
@@ -69,7 +71,6 @@ export class TalkPanel {
   /** The Dialogue whose microphone is not open yet. */
   #starting = null;
   #recorder = null;
-  #ticking = 0;
   #haruGen = 0;
   /** A Haru hang-up still waiting for the server, so a second click does not start another call. */
   #closing = false;
@@ -259,8 +260,22 @@ export class TalkPanel {
       name: preset.speaker,
       language: 'ru',
       speak_first: true,
+      gender: 'male',
+      relationship: 'Добрый волшебный друг ребёнка',
+      situation: 'Тёплый новогодний звонок с ребёнком.',
       persona: preset.persona,
     };
+  }
+
+  /** The form's options, with the preset card filling anything the form left empty. Gender stays male. */
+  #haruOptions() {
+    const options = { ...(this.#options?.values() ?? {}) };
+    for (const [key, value] of Object.entries(this.#card())) {
+      if (options[key] == null || options[key] === '') options[key] = value;
+    }
+    options.gender = 'male';
+    if (!options.language || options.language === 'auto') options.language = 'ru';
+    return options;
   }
 
   async #loadVoices() {
@@ -472,16 +487,19 @@ export class TalkPanel {
         void this.#stopHaru(false);
         this.#fail(e);
       },
+      true,
     );
     this.#starting = dialogue;
     $('talk-stage').hidden = false;
-    this.#view.start(this.#selectedPreset()?.speaker || this.#held.model.name);
+    const speaker = this.#selectedPreset()?.speaker || 'Дед Мороз';
+    this.#view.start(speaker);
     this.#busy(true);
     this.#status('Соединяюсь с Haru');
     this.#ready();
     let recorder = null;
     try {
-      const rate = await dialogue.open(this.#options?.values() ?? {});
+      const options = this.#haruOptions();
+      const rate = await dialogue.open(options);
       if (this.#haruGen !== gen) {
         dialogue.abort();
         return;
@@ -496,16 +514,17 @@ export class TalkPanel {
       this.#starting = null;
       this.#haru = dialogue;
       this.#recorder = recorder;
-      this.#status('Слушает и говорит');
       this.#ready();
-      const tick = () => {
-        const samples = recorder.take();
-        if (!samples.length) return;
-        this.#view.heard(samples, recorder.rate, TalkView.now());
-        dialogue.push(samples);
-      };
-      tick();
-      this.#ticking = setInterval(tick, TICK_MS);
+      await runHaruCall({
+        dialogue,
+        recorder,
+        view: this.#view,
+        speaker,
+        speakFirst: options.speak_first !== false,
+        alive: () => this.#haru === dialogue && this.#haruGen === gen,
+        status: (text) => this.#status(text),
+      });
+      if (this.#haru === dialogue && this.#haruGen === gen) await this.#stopHaru(true);
     } catch (e) {
       if (this.#haruGen !== gen) return;
       await this.#stopHaru(false);
@@ -521,22 +540,17 @@ export class TalkPanel {
     if (this.#closing) return;
     this.#closing = true;
     this.#haruGen += 1;
-    clearInterval(this.#ticking);
-    this.#ticking = 0;
     const dialogue = this.#haru || this.#starting;
     const recorder = this.#recorder;
     this.#haru = null;
     this.#starting = null;
     this.#recorder = null;
     try {
-      const rest = recorder ? await recorder.stop() : new Float32Array();
+      if (recorder) await recorder.stop();
       if (!dialogue) return;
-      if (graceful) {
-        if (rest.length) dialogue.push(rest);
-        await dialogue.hangUp();
-      } else {
-        dialogue.abort();
-      }
+      // The phrase already went to Haru, or the caller hung up. The tail of the microphone is not a new turn.
+      if (graceful) await dialogue.hangUp();
+      else dialogue.abort();
     } catch {
       dialogue?.abort();
     } finally {
@@ -568,8 +582,6 @@ export class TalkPanel {
   /** Ends a call that is starting or going on, without waiting for the server. */
   #end() {
     this.#haruGen += 1;
-    clearInterval(this.#ticking);
-    this.#ticking = 0;
     const dialogue = this.#haru || this.#starting;
     const recorder = this.#recorder;
     this.#haru = null;
