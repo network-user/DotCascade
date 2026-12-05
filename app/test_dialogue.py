@@ -21,15 +21,31 @@ class DialogueMemoryTests(unittest.TestCase):
 
         sent = talk.messages()
         system = sent[0]["content"]
-        self.assertIn("Миша: Привет! Я люблю тираннозавров.", system)
-        self.assertIn("Ты: Тираннозавр большой и громкий.", system)
+        self.assertNotIn("Миша: Привет", system)
+        self.assertNotIn("Тираннозавр большой и громкий.", system)
         self.assertIn("не переспрашивай", system)
         self.assertIn("другими словами", system)
         self.assertIn("неясную реплику", system)
         self.assertIn("предыдущую свою реплику", system)
         self.assertEqual("user", sent[-1]["role"])
         self.assertEqual("А какой у него хвост?", sent[-1]["content"])
+        self.assertTrue(any(item["content"] == "Привет! Я люблю тираннозавров." for item in sent[1:]))
         self.assertTrue(any(item["content"] == "Тираннозавр большой и громкий." for item in sent[1:]))
+
+    def test_only_lines_outside_the_chat_window_enter_the_preamble(self) -> None:
+        talk = Dialogue("Правила {name} {facts} {gift}", "Миша", "динозавры", "конструктор")
+        talk.add_user("ранняя реплика про снег")
+        talk.add_assistant("ранний ответ про снег")
+        for index in range(6):
+            talk.add_user(f"ход {index}")
+            talk.add_assistant(f"ответ {index}")
+        talk.add_user("сейчас")
+
+        sent = talk.messages()
+        system = sent[0]["content"]
+        self.assertIn("Миша: ранняя реплика про снег", system)
+        self.assertNotIn("ответ 5", system)
+        self.assertTrue(any(item["content"] == "ответ 5" for item in sent[1:]))
 
     def test_unheard_reply_leaves_the_memory(self) -> None:
         talk = Dialogue("Правила {name} {facts} {gift}", "Миша", "динозавры", "конструктор")
@@ -39,10 +55,12 @@ class DialogueMemoryTests(unittest.TestCase):
         talk.drop_last_assistant("Расскажи про садик.")
         talk.add_user("Я хочу конструктор.")
 
-        system = talk.messages()[0]["content"]
-        self.assertIn("Миша: Привет.", system)
+        sent = talk.messages()
+        system = sent[0]["content"]
         self.assertNotIn("садик", system)
-        self.assertIn("конструктор", talk.messages()[-1]["content"])
+        self.assertNotIn("Миша: Привет", system)
+        self.assertTrue(any(item["content"] == "Привет." for item in sent))
+        self.assertIn("конструктор", sent[-1]["content"])
 
     def test_same_reply_is_not_stored_twice(self) -> None:
         talk = Dialogue("Правила {name} {facts} {gift}", "Миша", "динозавры", "конструктор")

@@ -11,11 +11,11 @@ _MEMORY_HEAD = 2
 _MEMORY_TAIL = 16
 
 _MEMORY_NOTE = (
-    "Память этого звонка. Продолжай её: не здоровайся заново, "
-    "не переспрашивай то, что ребёнок уже сказал, и не задавай снова свой вопрос другими словами. "
-    "На короткую или неясную реплику ответь и иди дальше. "
-    "Не начинай ответ так же, как предыдущую свою реплику, и не произноси её снова. "
-    "В ответе должно прозвучать слово из последней реплики ребёнка. Не противоречь своим словам."
+    "Дальше по звонку, без нового приветствия: "
+    "не переспрашивай и не задавай свой вопрос другими словами. "
+    "На короткую или неясную реплику иди дальше. "
+    "Не произноси предыдущую свою реплику снова. "
+    "В ответе есть слово из последней реплики ребёнка."
 )
 
 class Dialogue:
@@ -62,12 +62,16 @@ class Dialogue:
         if prior and prior[-1][0] == "user":
             current = prior[-1][1]
             prior = prior[:-1]
+        recent = prior[-_RECENT_LINES:]
+        # Recent lines already go out as chat messages. Copying them into the
+        # system text spends the same context twice.
+        older = prior[: len(prior) - len(recent)]
         system = self._system
-        memory = self._memory_text(prior)
-        if memory:
-            system = f"{system}\n\n{memory}"
+        if prior:
+            memory = self._memory_text(older)
+            system = f"{system}\n\n{memory}" if memory else f"{system}\n\n{_MEMORY_NOTE}"
         result: list[dict[str, str]] = [{"role": "system", "content": system}]
-        result.extend({"role": role, "content": text} for role, text in prior[-_RECENT_LINES:])
+        result.extend({"role": role, "content": text} for role, text in recent)
         if current:
             result.append({"role": "user", "content": current})
         return result
