@@ -25,6 +25,8 @@ from bench.catalog import CPU_ARTICLE_RUNS, load_catalog, runs_for
 from bench import cpu_prepare
 from bench.cpu_prepare import PrepareError
 from bench.measure import host_facts
+from bench.journal import Journal, JournalError
+from bench.report import run_outcome
 from bench.runner import BenchError, execute, load_card
 from bench.status_board import StatusBoard
 from bench.telegram_progress import from_env, notify, redact, send_file
@@ -515,12 +517,21 @@ def _run(
                 except Exception as exc:
                     board.update("shutdown", "error", f"{type(exc).__name__}: {exc}")
 
+    outcome, summary = _saved_outcome()
+    if failure:
+        state = "error"
+        reported = f"{failure}\n{summary}".strip() if summary else failure
+    elif code != 0 and outcome == "ok":
+        state = "error"
+        reported = summary or f"код {code}"
+    else:
+        state = outcome
+        reported = "" if outcome == "ok" else summary
     _write_run_metadata(
         run_id, started_utc, turns, card, manifest, prepared,
-        state="ok" if code == 0 and not failure else "error",
-        exit_code=code, failure=failure,
+        state=state, exit_code=code, failure=reported,
     )
-    board.update("done", "ok" if code == 0 and not failure else "error", failure or f"код {code}")
+    board.update("done", state, reported or f"код {code}")
     _publish()
     if creds is not None:
         summary = OUT_DIR / "summary.md"
@@ -529,6 +540,9 @@ def _run(
         transcript = OUT_DIR / "transcript.md"
         if transcript.is_file():
             _send_one(transcript, creds, board, "Транскрипт прогона")
+        dialogue = OUT_DIR / "dialogue.md"
+        if dialogue.is_file():
+            _send_one(dialogue, creds, board, "Склеенный диалог")
         _notify(_finish_line(code), creds, board)
     if os.environ.get("BENCH_SEND_ARCHIVE") == "1":
         _send_archive(creds, board)
@@ -552,6 +566,16 @@ def _write_host(run_id: str) -> None:
     facts = host_facts()
     facts["run_id"] = run_id
     _write_text(OUT_DIR / "host.json", json.dumps(facts, ensure_ascii=False, indent=2) + "\n")
+
+
+def _saved_outcome() -> tuple[str, str]:
+    """Сводка журнала для run.json. Пустой прогон не считается провалом сам по себе."""
+    if not (OUT_DIR / "results.jsonl").is_file():
+        return "ok", ""
+    try:
+        return run_outcome(Journal(OUT_DIR).rows)
+    except JournalError as exc:
+        return "error", str(exc)
 
 
 def _write_run_metadata(

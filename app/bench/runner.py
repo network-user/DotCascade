@@ -31,7 +31,7 @@ from bench.commands import (
     python_bin,
     qwen_argv,
 )
-from bench.haru_session import HaruError, run_conversation
+from bench.haru_session import HaruPartial, run_conversation, speech_quality
 from bench.measure import model_phase_times, timing_lines, vmhwm_kb
 from bench.http_calls import (
     CallError,
@@ -719,38 +719,80 @@ def _haru_rows(
     for group in _haru_groups(turns):
         stderr_path = audio_dir / f"{group[0].stem}.worker.stderr.txt"
         started_utc = _utc_now()
+        failure: HaruPartial | None = None
         try:
             produced = run_conversation(argv, group, audio_dir, stderr_path)
-        except (HaruError, OSError) as exc:
-            for wav in group:
-                source = wav.with_suffix(".txt")
-                try:
-                    reference = source.read_text(encoding="utf-8").strip() if source.is_file() else ""
-                except OSError:
-                    reference = ""
+        except HaruPartial as exc:
+            produced = list(exc.produced)
+            failure = exc
+        except OSError as exc:
+            produced = []
+            failure = HaruPartial(str(exc), [], group[0] if group else None)
+        done = {wav: (dest, text, seconds) for wav, dest, text, seconds in produced}
+        pending = [wav for wav in group if wav not in done]
+        blame = None
+        if failure is not None and failure.failed not in done:
+            blame = failure.failed if failure.failed in pending else (pending[0] if pending else None)
+        for wav in group:
+            reference = _sidecar_reference(wav)
+            if wav in done:
+                dest, text, seconds = done[wav]
+                quality = speech_quality(text)
+                stopped_here = failure is not None and failure.failed == wav
+                if stopped_here:
+                    status = "error"
+                    error = str(failure)
+                    error_type = "ProcessError"
+                    exit_code = 1
+                elif quality == "ok":
+                    status = "ok"
+                    error = ""
+                    error_type = ""
+                    exit_code = 0
+                else:
+                    status = "degraded"
+                    error = _HARU_QUALITY[quality]
+                    error_type = "SpeechQuality"
+                    exit_code = 0
+                _emit(rows, _row(
+                    profile_name, run["id"], wav.name, status,
+                    seconds=seconds, answer_text=text, audio=str(dest),
+                    error=error, note=note, input_file=wav, reference_text=reference,
+                    started_utc=started_utc, exit_code=exit_code, error_type=error_type,
+                    stdout_log=str(dest.with_suffix(".txt")), stderr_log=str(stderr_path),
+                ))
+                continue
+            if failure is not None and wav == blame:
                 _emit(rows, _row(
                     profile_name, run["id"], wav.name, "error",
-                    error=str(exc), note=note, input_file=wav, reference_text=reference,
+                    error=str(failure), note=note, input_file=wav, reference_text=reference,
                     started_utc=started_utc, exit_code=1, error_type="ProcessError",
                     stderr_log=str(stderr_path),
                 ))
-            continue
-        by_name = {wav: (dest, text, seconds) for wav, dest, text, seconds in produced}
-        for wav in group:
-            dest, text, seconds = by_name[wav]
-            source = wav.with_suffix(".txt")
-            try:
-                reference = source.read_text(encoding="utf-8").strip() if source.is_file() else ""
-            except OSError:
-                reference = ""
+                continue
             _emit(rows, _row(
-                profile_name, run["id"], wav.name, "ok",
-                seconds=seconds, answer_text=text, audio=str(dest), note=note,
-                input_file=wav, reference_text=reference, started_utc=started_utc,
-                exit_code=0, stdout_log=str(dest.with_suffix(".txt")),
+                profile_name, run["id"], wav.name, "skipped",
+                error="Этот ход не запускался: разговор оборвался раньше.",
+                note=note, input_file=wav, reference_text=reference,
+                started_utc=started_utc, exit_code=0, error_type="Stopped",
                 stderr_log=str(stderr_path),
             ))
     return rows
+
+
+_HARU_QUALITY = {
+    "thin": "В тексте только обрывок. Звук есть, фраза не сложилась.",
+    "empty": "Букв в ответе нет. Звук есть, но это не реплика.",
+    "mumble": "Текст не сложился в фразу: модель бормочет.",
+}
+
+
+def _sidecar_reference(wav: Path) -> str:
+    source = wav.with_suffix(".txt")
+    try:
+        return source.read_text(encoding="utf-8").strip() if source.is_file() else ""
+    except OSError:
+        return ""
 
 
 def _remote_text(profile_name: str, run: dict, card: dict, turns: list[Path]) -> list[Row]:

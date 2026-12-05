@@ -9,7 +9,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from bench.commands import haru_worker_argv
-from bench.haru_session import Frame, frames_of, is_word, read_wav, take_reply, write_wav
+from bench.haru_session import (
+    Frame,
+    frames_of,
+    is_word,
+    merge_reply,
+    read_wav,
+    speech_quality,
+    take_reply,
+    write_wav,
+)
 
 
 def _tone(level: int, text: str) -> Frame:
@@ -27,16 +36,38 @@ class HaruReplyTests(unittest.TestCase):
             _tone(0, ""),
             _tone(2000, "лишнее"),
         ]
-        audio, text = take_reply(iter(frames).__next__, reply_frames=10, wait_frames=6, quiet_frames=2)
+        audio, text, hit_cap = take_reply(iter(frames).__next__, reply_frames=10, wait_frames=6, quiet_frames=2)
         self.assertEqual(text, "Алло, Маша.")
         self.assertEqual(len(audio), 8 * 2 * 5)
+        self.assertFalse(hit_cap)
         self.assertTrue(is_word("Алло"))
         self.assertFalse(is_word(" "))
 
     def test_silence_stops_when_the_model_never_speaks(self) -> None:
         frames = [_tone(0, "") for _ in range(4)]
-        _, text = take_reply(iter(frames).__next__, reply_frames=10, wait_frames=3, quiet_frames=2)
+        _, text, hit_cap = take_reply(iter(frames).__next__, reply_frames=10, wait_frames=3, quiet_frames=2)
         self.assertEqual(text, "")
+        self.assertFalse(hit_cap)
+
+    def test_reply_that_never_stops_hits_the_cap(self) -> None:
+        frames = [_tone(2000, "ин") for _ in range(4)]
+        _, text, hit_cap = take_reply(iter(frames).__next__, reply_frames=3, wait_frames=2, quiet_frames=2)
+        self.assertTrue(hit_cap)
+        self.assertIn("ин", text)
+
+    def test_words_spoken_while_the_child_talks_stay_in_the_reply(self) -> None:
+        during = [_tone(2000, "Хо-хо-хо, Маша."), _tone(2000, "Я следил весь год.")]
+        audio, text = merge_reply(during, b"\x02\x00" * 4, "Какой подарок?")
+        self.assertIn("Хо-хо-хо, Маша.", text)
+        self.assertIn("весь год", text)
+        self.assertIn("Какой подарок?", text)
+        self.assertEqual(len(audio), 8 * 2 * 2 + 8)
+
+    def test_syllable_soup_is_mumble_and_a_sentence_is_not(self) -> None:
+        self.assertEqual(speech_quality("Н аин п я ин л да ин нана вин и ин инин ин инва ин ин"), "mumble")
+        self.assertEqual(speech_quality(""), "empty")
+        self.assertEqual(speech_quality("Маша"), "thin")
+        self.assertEqual(speech_quality("Хо-хо-хо! Здравствуй, Маша!"), "ok")
 
     def test_short_wav_is_padded_to_a_frame(self) -> None:
         with TemporaryDirectory() as tmp:

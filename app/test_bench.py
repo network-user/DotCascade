@@ -44,7 +44,7 @@ from bench.runner import (
 from bench.commands import moshi_argv, personaplex_argv, talk_argv
 from bench.http_calls import complete_chat, encode_multipart
 from bench.lowcostgpu import SUGGESTED_GPU, plan_text
-from bench.report import Row, exit_code
+from bench.report import Row, exit_code, run_outcome
 import bench.cpu_prepare as cpu_prepare
 
 
@@ -392,6 +392,61 @@ class TranscriptTests(unittest.TestCase):
             loaded = Journal(out).load_existing()
             self.assertEqual(loaded[0].answer_text, "Здравствуй")
             self.assertEqual(loaded[0].stderr_tail, "")
+            dialogue = (out / "dialogue.md").read_text(encoding="utf-8")
+            self.assertIn("**Ребёнок:** Привет, Дед Мороз", dialogue)
+            self.assertIn("**Дед Мороз:** Здравствуй", dialogue)
+            self.assertIn("haru-q8", dialogue)
+
+    def test_dialogue_file_keeps_turns_in_order_and_skips_logs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            wav = out / "audio" / "cascade" / "turn-000001.wav"
+            wav.parent.mkdir(parents=True)
+            with wave.open(str(wav), "wb") as handle:
+                handle.setnchannels(1)
+                handle.setsampwidth(2)
+                handle.setframerate(24000)
+                handle.writeframes(b"\x01\x00" * 24)
+            rows = [
+                Row(
+                    profile="cpu-i5", run="cascade", turn="01", status="ok",
+                    seconds=1.0, user_text="Алло, здравствуй.", answer_text="Хо-хо-хо! Здравствуй, Маша!",
+                    audio=str(wav), error="", note="", conversation_id="kseniya",
+                    reference_text="Алло. Здравствуй, Дед Мороз.",
+                ),
+                Row(
+                    profile="cpu-i5", run="cascade", turn="02", status="ok",
+                    seconds=1.0, user_text="", answer_text="\x1b[1;34m[Info]\x1b[0m retrieving checkpoint",
+                    audio="", error="ValueError: нет звука", note="", conversation_id="kseniya",
+                    reference_text="Это Маша звонит.",
+                ),
+            ]
+            journal = Journal(out)
+            for row in rows:
+                journal.append(row)
+            paths = journal.finalize()
+            text = paths["dialogue"].read_text(encoding="utf-8")
+            self.assertLess(text.index("Алло. Здравствуй"), text.index("Это Маша звонит."))
+            self.assertIn("Хо-хо-хо! Здравствуй, Маша!", text)
+            self.assertNotIn("[Info]", text)
+            self.assertNotIn("retrieving checkpoint", text)
+            self.assertIn("ValueError: нет звука", text)
+            self.assertIn("audio/cascade/turn-000001.wav", text)
+            summary = paths["summary"].read_text(encoding="utf-8")
+            self.assertNotIn("[Info]", summary)
+            self.assertNotIn("\x1b", summary)
+            self.assertTrue((out / "audio" / "cascade" / "dialogue.md").is_file())
+            self.assertTrue((wav.with_suffix(".txt")).is_file())
+            state, failure = run_outcome(rows)
+            self.assertEqual(state, "ok")
+            broken = [
+                Row("cpu-i5", "haru-q4", "01", "ok", 1.0, "", "Маша", "", "", ""),
+                Row("cpu-i5", "haru-q4", "06", "error", None, "", "", "", "numbers that are not finite", ""),
+            ]
+            state, failure = run_outcome(broken)
+            self.assertEqual(state, "partial")
+            self.assertIn("haru-q4", failure)
+            self.assertEqual(exit_code(broken, False), 1)
 
     def test_ensure_servers_starts_a_pending_stack_once(self) -> None:
         calls: list[tuple] = []

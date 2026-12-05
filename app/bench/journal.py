@@ -20,7 +20,7 @@ from dataclasses import fields
 from pathlib import Path
 from typing import TextIO
 
-from bench.report import Row, write_summary, write_transcript
+from bench.report import Row, write_dialogues, write_summary, write_transcript
 
 
 class JournalError(RuntimeError):
@@ -163,11 +163,13 @@ class Journal:
                 self.transcript_path,
                 lambda temporary: write_transcript(temporary, rows),
             )
+            dialogue = write_dialogues(self.out_dir, rows)
             return {
                 "jsonl": self.results_path,
                 "csv": self.csv_path,
                 "summary": self.summary_path,
                 "transcript": self.transcript_path,
+                "dialogue": dialogue,
             }
 
     def _write_csv(self, path: Path, rows: list[Row]) -> None:

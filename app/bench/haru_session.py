@@ -11,6 +11,7 @@ import array
 import base64
 import json
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -32,6 +33,15 @@ FRAME_TIMEOUT_S = 180.0
 
 class HaruError(RuntimeError):
     """Разговор не дошёл до ответа: воркер закрылся или не прислал кадр."""
+
+
+class HaruPartial(HaruError):
+    """Воркер оборвался после части ходов. Готовые ходы уже лежат в produced."""
+
+    def __init__(self, message: str, produced: list[tuple], failed: Path | None) -> None:
+        super().__init__(message)
+        self.produced = produced
+        self.failed = failed
 
 
 @dataclass
@@ -60,12 +70,16 @@ def is_speech(frame: Frame) -> bool:
     return is_word(frame.text) or rms(frame.pcm) >= SPEECH_RMS
 
 
-def take_reply(push_silence, *, reply_frames: int, wait_frames: int, quiet_frames: int) -> tuple[bytes, str]:
-    """Кадры после реплики ребёнка, пока модель говорит и чуть-чуть после."""
+def take_reply(push_silence, *, reply_frames: int, wait_frames: int, quiet_frames: int) -> tuple[bytes, str, bool]:
+    """Кадры после реплики ребёнка, пока модель говорит и чуть-чуть после.
+
+    Третье значение истинно, если модель так и не замолчала до потолка reply_frames.
+    """
     spoken = False
     quiet = 0
     audio = bytearray()
     parts: list[str] = []
+    hit_cap = False
     for index in range(reply_frames):
         frame = push_silence()
         audio += frame.pcm
@@ -81,7 +95,47 @@ def take_reply(push_silence, *, reply_frames: int, wait_frames: int, quiet_frame
                 break
         elif index + 1 >= wait_frames:
             break
+    else:
+        hit_cap = spoken
+    return bytes(audio), " ".join("".join(parts).split()), hit_cap
+
+
+def merge_reply(during: list[Frame], tail_audio: bytes, tail_text: str) -> tuple[bytes, str]:
+    """Речь, пока ребёнок ещё говорит, плюс хвост после его файла.
+
+    Haru полнодуплексный: текст кадра — это то, что модель уже начала говорить,
+    на кадр раньше слышимого. Хвост тишины без этих кадров оставляет последний слог.
+    """
+    audio = bytearray()
+    parts: list[str] = []
+    for frame in during:
+        audio += frame.pcm
+        if is_word(frame.text):
+            parts.append(frame.text)
+    audio += tail_audio
+    if tail_text.strip():
+        parts.append(tail_text)
     return bytes(audio), " ".join("".join(parts).split())
+
+
+_WORD = re.compile(r"[A-Za-zА-Яа-яЁё]{2,}")
+_VOWEL = re.compile(r"[аеёиоуыэюяaeiouy]", re.IGNORECASE)
+
+
+def speech_quality(text: str) -> str:
+    """ok, thin, empty или mumble. Короткий обрывок и слоговая каша — не реплика."""
+    if not text.strip():
+        return "empty"
+    words = _WORD.findall(text)
+    real = [word for word in words if len(word) >= 3 and _VOWEL.search(word)]
+    long_words = [word for word in real if len(word) >= 4]
+    if len(words) >= 6 and len(long_words) * 3 < len(words):
+        return "mumble"
+    if words and not real:
+        return "mumble"
+    if len(real) >= 2 and long_words:
+        return "ok"
+    return "thin"
 
 
 def read_wav(path: Path) -> array.array:
@@ -257,30 +311,53 @@ def run_conversation(
     out_dir: Path,
     stderr_path: Path,
 ) -> list[tuple[Path, Path, str, float]]:
-    """Слушает каждую реплику, пишет WAV ответа и возвращает путь, текст и секунды."""
+    """Слушает каждую реплику, пишет WAV ответа и возвращает путь, текст и секунды.
+
+    Если воркер умирает на середине, HaruPartial несёт уже записанные ходы.
+    Сессия, которая 20 секунд бормочет слогами, дальше не кормится.
+    """
     worker = _Worker(argv, stderr_path)
     results: list[tuple[Path, Path, str, float]] = []
+    current: Path | None = None
     try:
         worker.start(READY_TIMEOUT_S)
         reply_frames = max(1, int(REPLY_S / FRAME_S))
         wait_frames = max(1, int(WAIT_S / FRAME_S))
         quiet_frames = max(1, int(QUIET_S / FRAME_S))
         for wav in turns:
+            current = wav
             started = time.perf_counter()
+            during: list[Frame] = []
             for piece in frames_of(read_wav(wav)):
-                worker.push(piece)
-            audio, text = take_reply(
+                during.append(worker.push(piece))
+            tail_audio, tail_text, hit_cap = take_reply(
                 lambda: worker.push(silence()),
                 reply_frames=reply_frames,
                 wait_frames=wait_frames,
                 quiet_frames=quiet_frames,
             )
+            audio, text = merge_reply(during, tail_audio, tail_text)
             dest = out_dir / f"{wav.stem}.wav"
             write_wav(dest, audio)
             text_path = out_dir / f"{wav.stem}.txt"
             text_path.write_text(text, encoding="utf-8")
             results.append((wav, dest, text, time.perf_counter() - started))
+            if hit_cap and speech_quality(text) == "mumble":
+                raise HaruPartial(
+                    "модель не замолкает и бормочет вместо фразы; следующие реплики этой сессии не запускались",
+                    results,
+                    wav,
+                )
         worker.hang_up()
+    except HaruPartial:
+        raise
+    except HaruError as exc:
+        failed = current
+        if results and current is not None and results[-1][0] == current:
+            failed = None
+        if failed is None and not results and turns:
+            failed = turns[0]
+        raise HaruPartial(str(exc), results, failed) from exc
     finally:
         worker.close()
     return results
