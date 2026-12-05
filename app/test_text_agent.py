@@ -228,6 +228,17 @@ class TextAgentTests(unittest.TestCase):
             text_agent.save_settings({"model": "qwen3-14b"})
         self.assertFalse(text_agent.SETTINGS_PATH.exists())
 
+    def test_loaded_14b_is_accepted_and_4b_is_not(self) -> None:
+        text_agent.list_local_models = lambda: text_agent.local_choices(
+            [r"C:\models\Qwen3-14B-Q4_K_M.gguf"],
+            {"Qwen3-14B-Q4_K_M.gguf"},
+        )
+        route = text_agent.resolve_route("qwen3-14b")
+        self.assertEqual("local", route.provider)
+        self.assertEqual("qwen3-14b", route.model)
+        with self.assertRaises(ValueError):
+            text_agent.resolve_route("qwen3-4b")
+
     def test_complete_uses_loaded_file_id(self) -> None:
         captured: dict[str, str] = {}
 

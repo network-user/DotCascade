@@ -445,10 +445,48 @@ def _emit(rows: list[Row], row: Row) -> None:
         sink(row)
 
 
+def _higher_rss(left: int | None, right: int | None) -> int | None:
+    if left is None:
+        return right
+    if right is None:
+        return left
+    return left if left >= right else right
+
+
+def _stack_rss_kb() -> int | None:
+    """Peak VmHWM of llama-server and speech serve, in KiB.
+
+    The page process is not a model. VmHWM is a high-water mark, so the larger
+    of a sample before the calls and a sample after them is the peak. No stack
+    means this process did not start the servers, and the row stays empty.
+    """
+    from bench import cpu_prepare
+
+    stack = getattr(cpu_prepare, "_ACTIVE_STACK", None)
+    snapshot = getattr(stack, "snapshot", None)
+    if snapshot is None:
+        return None
+    try:
+        sampled = snapshot()
+    except OSError:
+        return None
+    peak: int | None = None
+    for item in sampled:
+        if not isinstance(item, dict) or str(item.get("name") or "") not in {"llama", "speech"}:
+            continue
+        value = item.get("rss_kb")
+        if isinstance(value, int):
+            peak = _higher_rss(peak, value)
+    return peak
+
+
 def _cascade(profile: dict, run: dict, card: dict, turns: list[Path], out_dir: Path, name: str) -> list[Row]:
     page = os.environ.get("BENCH_PAGE_URL", "").strip() or str(profile["page"])
     timeout = float(profile.get("timeout_s") or 600)
+    served = os.environ.get("DOTCASCADE_TEXT_MODEL", "").strip()
     note = "Каскад хранит контекст в пределах одной беседы; отдельные беседы получают отдельные сессии."
+    if served:
+        note += f" Текстовая модель: {served}."
     rows: list[Row] = []
     audio_dir = out_dir / "audio" / run["id"]
     conversation_ids = _ACTIVE_CONVERSATIONS.get()
@@ -457,15 +495,18 @@ def _cascade(profile: dict, run: dict, card: dict, turns: list[Path], out_dir: P
         conversation_id = conversation_ids.get(str(wav.resolve()), "conversation-001")
         grouped.setdefault(conversation_id, []).append(wav)
 
+    peak = _stack_rss_kb()
     for conversation_id, conversation_turns in grouped.items():
         try:
             session_id = open_session(page, card, run, timeout)
         except CallError as exc:
+            peak = _higher_rss(peak, _stack_rss_kb())
             for wav in conversation_turns:
                 _emit(rows, _row(
                     name, run["id"], wav.name, "error",
                     error=str(exc), note=note, input_file=wav,
                     conversation_id=conversation_id, error_type="SessionError",
+                    rss_kb=peak,
                 ))
             continue
         for wav in conversation_turns:
@@ -477,6 +518,7 @@ def _cascade(profile: dict, run: dict, card: dict, turns: list[Path], out_dir: P
                 dest = audio_dir / f"{wav.stem}.wav"
                 if audio_url:
                     download(page.rstrip("/") + audio_url, dest, timeout)
+                peak = _higher_rss(peak, _stack_rss_kb())
                 _emit(rows, _row(
                     name, run["id"], wav.name, "ok",
                     seconds=time.perf_counter() - started,
@@ -485,14 +527,17 @@ def _cascade(profile: dict, run: dict, card: dict, turns: list[Path], out_dir: P
                     audio=str(dest) if audio_url else "",
                     note=note, input_file=wav,
                     conversation_id=conversation_id, started_utc=started_utc,
+                    rss_kb=peak,
                 ))
             except CallError as exc:
+                peak = _higher_rss(peak, _stack_rss_kb())
                 _emit(rows, _row(
                     name, run["id"], wav.name, "error",
                     seconds=time.perf_counter() - started,
                     error=str(exc), note=note, input_file=wav,
                     conversation_id=conversation_id, started_utc=started_utc,
                     error_type="RequestError",
+                    rss_kb=peak,
                 ))
     return rows
 
@@ -618,13 +663,22 @@ def _command_rows(
     rows: list[Row] = []
     audio_dir = out_dir / "audio" / run["id"]
     audio_dir.mkdir(parents=True, exist_ok=True)
+    # Prior turns of this conversation only. The WAV of the current turn stays the audio input.
+    history: list[tuple[str, str]] = []
+    previous_conversation: str | None = None
     for wav in turns:
+        conversation = _turn_conversation(wav)
+        if previous_conversation is None:
+            previous_conversation = conversation
+        elif conversation != previous_conversation:
+            history = []
+            previous_conversation = conversation
         out_wav = audio_dir / f"{wav.stem}.wav"
         stdout_path = out_wav.with_name(wav.stem + ".stdout.txt")
         stderr_path = out_wav.with_name(wav.stem + ".stderr.txt")
         started_utc = _utc_now()
         code, stdout, stderr, seconds, rss_kb = _run_process(
-            argv_for(wav, out_wav), timeout,
+            argv_for(wav, out_wav, history), timeout,
             stdout_log=stdout_path, stderr_log=stderr_path,
         )
         spoken = _reply_text(
@@ -633,11 +687,9 @@ def _command_rows(
             out_wav.with_suffix(".txt"),
             out_wav.with_suffix(".json"),
         )
-        source = wav.with_suffix(".txt")
-        try:
-            source_text = source.read_text(encoding="utf-8").strip() if source.is_file() else ""
-        except OSError:
-            source_text = ""
+        source_text = _turn_reference(wav)
+        remembered = spoken if code == 0 and out_wav.is_file() and out_wav.stat().st_size > 0 else ""
+        history.append((source_text, remembered))
         tail = _stderr_tail(stderr) if code != 0 or not spoken else ""
         timing = timing_lines(stderr)
         model_load_seconds, inference_seconds = model_phase_times(stderr)
@@ -720,14 +772,16 @@ def _haru_rows(
         stderr_path = audio_dir / f"{group[0].stem}.worker.stderr.txt"
         started_utc = _utc_now()
         failure: HaruPartial | None = None
+        rss_out: list[int] = []
         try:
-            produced = run_conversation(argv, group, audio_dir, stderr_path)
+            produced = run_conversation(argv, group, audio_dir, stderr_path, rss_out)
         except HaruPartial as exc:
             produced = list(exc.produced)
             failure = exc
         except OSError as exc:
             produced = []
             failure = HaruPartial(str(exc), [], group[0] if group else None)
+        rss_kb = max(rss_out) if rss_out else None
         done = {wav: (dest, text, seconds) for wav, dest, text, seconds in produced}
         pending = [wav for wav in group if wav not in done]
         blame = None
@@ -760,6 +814,7 @@ def _haru_rows(
                     error=error, note=note, input_file=wav, reference_text=reference,
                     started_utc=started_utc, exit_code=exit_code, error_type=error_type,
                     stdout_log=str(dest.with_suffix(".txt")), stderr_log=str(stderr_path),
+                    rss_kb=rss_kb,
                 ))
                 continue
             if failure is not None and wav == blame:
@@ -768,6 +823,7 @@ def _haru_rows(
                     error=str(failure), note=note, input_file=wav, reference_text=reference,
                     started_utc=started_utc, exit_code=1, error_type="ProcessError",
                     stderr_log=str(stderr_path),
+                    rss_kb=rss_kb,
                 ))
                 continue
             _emit(rows, _row(
@@ -776,6 +832,7 @@ def _haru_rows(
                 note=note, input_file=wav, reference_text=reference,
                 started_utc=started_utc, exit_code=0, error_type="Stopped",
                 stderr_log=str(stderr_path),
+                rss_kb=rss_kb,
             ))
     return rows
 
@@ -793,6 +850,24 @@ def _sidecar_reference(wav: Path) -> str:
         return source.read_text(encoding="utf-8").strip() if source.is_file() else ""
     except OSError:
         return ""
+
+
+def _turn_reference(wav: Path) -> str:
+    """Reference already stored for this turn. The sidecar wins, then prepared metadata."""
+    sidecar = _sidecar_reference(wav)
+    if sidecar:
+        return sidecar
+    meta = _ACTIVE_TURN_METADATA.get().get(wav.name, {})
+    value = meta.get("reference_text") or ""
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _turn_conversation(wav: Path) -> str:
+    meta = _ACTIVE_TURN_METADATA.get().get(wav.name, {})
+    named = str(meta.get("conversation_id") or "").strip()
+    if named:
+        return named
+    return str(_ACTIVE_CONVERSATIONS.get().get(str(wav.resolve()), "") or "")
 
 
 def _remote_text(profile_name: str, run: dict, card: dict, turns: list[Path]) -> list[Row]:
@@ -1100,7 +1175,9 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
         missing = None if _interp_has(python, "moshi.offline") else "Нет модуля moshi.offline. Это пакет NVIDIA PersonaPlex, не сервер Kyutai."
         return _command_rows(
             profile_name, run, turns, out_dir,
-            lambda wav, out: personaplex_argv(wav, out, out.with_suffix(".json"), card, torch_device),
+            lambda wav, out, history=None: personaplex_argv(
+                wav, out, out.with_suffix(".json"), card, torch_device, history=history,
+            ),
             timeout, note, missing,
         )
     if kind == "moshi":
@@ -1112,7 +1189,7 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
         missing = None if _interp_has(python, "moshi.run_inference") else "Нет модуля moshi.run_inference. Пакет Kyutai и PersonaPlex оба называются moshi, их не ставят в одно окружение."
         return _command_rows(
             profile_name, run, turns, out_dir,
-            lambda wav, out: moshi_argv(wav, out, torch_device),
+            lambda wav, out, history=None: moshi_argv(wav, out, torch_device),
             timeout, note, missing,
         )
     if kind == "qwen-omni":
@@ -1122,7 +1199,7 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
             return _preflight_skip(profile_name, run, turns, skip, note)
         return _command_rows(
             profile_name, run, turns, out_dir,
-            lambda wav, out: qwen_argv(wav, out, card),
+            lambda wav, out, history=None: qwen_argv(wav, out, card, history=history),
             timeout, note, None,
         )
     if kind in {"qwen3-omni-cpu", "qwen3-omni-gpu"}:
@@ -1195,7 +1272,7 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
         try:
             return _command_rows(
                 profile_name, run, turns, out_dir,
-                lambda wav, out: freeze_argv(root, wav, out),
+                lambda wav, out, history=None: freeze_argv(root, wav, out),
                 timeout, note, None,
             )
         finally:

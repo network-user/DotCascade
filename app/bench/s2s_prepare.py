@@ -82,6 +82,12 @@ _PY314_S2S = [
     "sphn==0.2.1",
     "aiohttp==3.13.5",
 ]
+# Pillow 12.3.0 publishes CPython 3.10 through 3.14 wheels. 13.0.0 drops 3.10.
+# torchvision 0.24.0 matches torch 2.9 and accepts pillow>=5.3.0,!=8.3.*.
+QWEN25_PILLOW = "12.3.0"
+QWEN25_TORCHVISION = "0.24.0"
+FREEZE_TRANSFORMERS = "4.45.2"
+FREEZE_HUB = "0.34.4"
 
 
 def ensure_run(run: dict) -> None:
@@ -162,34 +168,65 @@ def ensure_moshi() -> Path:
     return python
 
 
+def qwen25_install() -> tuple[dict[str, str], list[str], list[str]]:
+    """Marker, PyPI packages, and wheels that must come from the CPU torch index.
+
+    Qwen2_5OmniProcessor refuses to load when torchvision and Pillow are absent.
+    Pillow is not on the CPU index. torchvision is, and a second index would let
+    pip prefer the CUDA torch wheel.
+    """
+    marker = {
+        **_CPU_TORCH,
+        **_HUB,
+        "huggingface_hub": HUB_FOR_TRANSFORMERS,
+        "transformers": TRANSFORMERS_VERSION,
+        "soundfile": "0.13.1",
+        "pillow": QWEN25_PILLOW,
+        "torchvision": QWEN25_TORCHVISION,
+    }
+    packages = [
+        f"transformers=={TRANSFORMERS_VERSION}",
+        "accelerate==1.10.1",
+        "soundfile==0.13.1",
+        f"huggingface_hub=={HUB_FOR_TRANSFORMERS}",
+        f"Pillow=={QWEN25_PILLOW}",
+    ]
+    index_packages = [f"torchvision=={QWEN25_TORCHVISION}"]
+    return marker, packages, index_packages
+
+
 def ensure_qwen25() -> Path:
     """Qwen2.5-Omni-3B в локальный каталог. На CPU адаптер грузит fp32."""
     weights = MODELS / "Qwen2.5-Omni-3B"
     register("qwen25-omni-3b", [weights, VENVS / "qwen25-omni"])
     if not _weights_ready(weights, QWEN25_REPO, QWEN25_REVISION, "config.json"):
         _require_disk(12, "Qwen2.5-Omni-3B")
+    marker, packages, index_packages = qwen25_install()
     python = _cpu_venv(
         "qwen25-omni",
-        {
-            **_CPU_TORCH,
-            **_HUB,
-            "huggingface_hub": HUB_FOR_TRANSFORMERS,
-            "transformers": TRANSFORMERS_VERSION,
-            "soundfile": "0.13.1",
-        },
-        [
-            f"transformers=={TRANSFORMERS_VERSION}",
-            "accelerate==1.10.1",
-            "soundfile==0.13.1",
-            f"huggingface_hub=={HUB_FOR_TRANSFORMERS}",
-        ],
+        marker,
+        packages,
         None,
+        index_packages=index_packages,
     )
     register("qwen25-omni-3b", [python.parent.parent])
     _snapshot(python, QWEN25_REPO, QWEN25_REVISION, weights, "config.json")
     os.environ["BENCH_PYTHON_QWEN_OMNI"] = str(python)
     os.environ["BENCH_QWEN_OMNI_MODEL"] = str(weights)
     return weights
+
+
+def freeze_python_pins(py_version: tuple[int, ...] | None = None) -> tuple[str, str]:
+    """Return (transformers, huggingface_hub) for this interpreter.
+
+    transformers 4.45.2 collects tokenizers>=0.20,<0.21. tokenizers 0.20.3 has
+    no CPython 3.14 wheel and the source build fails. 5.16.0 publishes wheels
+    and requires huggingface_hub>=1.5, so the older hub pin cannot stay beside it.
+    """
+    version = sys.version_info if py_version is None else py_version
+    if version >= (3, 14):
+        return TRANSFORMERS_VERSION, HUB_FOR_TRANSFORMERS
+    return FREEZE_TRANSFORMERS, FREEZE_HUB
 
 
 def ensure_freeze() -> Path:
@@ -212,18 +249,19 @@ def ensure_freeze() -> Path:
     )
     if need_disk:
         _require_disk(28, "Freeze-Omni и Qwen2-7B-Instruct")
+    transformers_pin, hub_pin = freeze_python_pins()
     python = _cpu_venv(
         "freeze-omni",
         {
             **_CPU_TORCH,
             "pip": "25.2",
-            "transformers": "4.45.2",
-            "huggingface_hub": "0.34.4",
+            "transformers": transformers_pin,
+            "huggingface_hub": hub_pin,
             "source": FREEZE_COMMIT,
         },
         [
-            "transformers==4.45.2",
-            "huggingface_hub==0.34.4",
+            f"transformers=={transformers_pin}",
+            f"huggingface_hub=={hub_pin}",
             "soundfile==0.12.1",
             "PyYAML==6.0.2",
             "librosa==0.10.2.post1",
@@ -252,6 +290,7 @@ def _cpu_venv(
     packages: list[str],
     local_package: Path | None,
     py314_compat: list[str] | None = None,
+    index_packages: list[str] | None = None,
 ) -> Path:
     python = _venv_python(VENVS / name)
     path = _venv_marker(python)
@@ -264,6 +303,14 @@ def _cpu_venv(
         _snapshot_python_packages(name, python)
         return python
     _pip(python, ["install", "pip==25.2"], timeout=600)
+    pypi_packages = list(packages)
+    # Pillow is not on the CPU index. A second index lets pip take the CUDA torch
+    # wheel, so Pillow comes from PyPI and torchvision is installed with --no-deps
+    # after torch. Its other requirements are already satisfied by that torch wheel.
+    pillow_packages = [item for item in pypi_packages if item.lower().startswith("pillow==")]
+    if index_packages and pillow_packages:
+        _pip(python, ["install", *pillow_packages], timeout=3600)
+        pypi_packages = [item for item in pypi_packages if item not in pillow_packages]
     _pip(
         python,
         [
@@ -275,8 +322,14 @@ def _cpu_venv(
         ],
         timeout=3600,
     )
-    if packages:
-        _pip(python, ["install", *packages], timeout=3600)
+    if index_packages:
+        _pip(
+            python,
+            ["install", "--no-deps", *index_packages, "--index-url", index],
+            timeout=3600,
+        )
+    if pypi_packages:
+        _pip(python, ["install", *pypi_packages], timeout=3600)
     if local_package is not None:
         # Чужой пакет может заменить уже поставленное колесо torch.
         # На 3.14 его собственные пины не резолвятся, поэтому зависимости не ставятся вместе с ним.

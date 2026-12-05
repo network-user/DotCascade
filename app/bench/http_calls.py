@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -115,7 +116,7 @@ def download(url: str, dest: Path, timeout: float) -> None:
 
 
 def open_session(page: str, card: dict, run: dict, timeout: float) -> str:
-    """Сессия каскада. text_model уходит только если он назван в матрице."""
+    """Сессия каскада. Загруженный id заменяет qwen3-4b из матрицы, если он задан."""
     payload = {
         "name": card["name"].strip(),
         "facts": card["facts"].strip(),
@@ -126,8 +127,13 @@ def open_session(page: str, card: dict, run: dict, timeout: float) -> str:
         payload["voice"] = run["voice"]
     if run.get("asr"):
         payload["asr"] = run["asr"]
-    if run.get("text_model"):
-        payload["text_model"] = run["text_model"]
+    # DOTCASCADE_TEXT_MODEL is set on this process and copied onto the page.
+    # The matrix still says qwen3-4b when llama-server loaded a larger file.
+    served = os.environ.get("DOTCASCADE_TEXT_MODEL", "").strip()
+    named = run.get("text_model")
+    text_model = served or (named.strip() if isinstance(named, str) else "")
+    if text_model:
+        payload["text_model"] = text_model
     opened = request_json(page.rstrip("/") + "/api/session", payload, timeout)
     session_id = opened.get("session_id")
     if not isinstance(session_id, str) or not session_id:

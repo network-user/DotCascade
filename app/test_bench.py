@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import server
+from bench.adapters.moshi_cpu import compile_identity
 from bench.adapters.qwen3_omni_cpu import _arguments
 from bench.catalog import CPU_ARTICLE_RUNS, GPU_ARTICLE_RUNS, load_catalog, order_runs, runs_for
 from bench.cpu_prepare import (
@@ -33,7 +34,10 @@ from bench.cpu_prepare import (
 from bench.journal import Journal
 from bench.runner import (
     BenchError,
+    _cascade,
+    _command_rows,
     _failure_text,
+    _haru_rows,
     _reply_text,
     _run_process,
     _torch_device,
@@ -41,8 +45,9 @@ from bench.runner import (
     list_turns,
     run_cell,
 )
-from bench.commands import moshi_argv, personaplex_argv, talk_argv
-from bench.http_calls import complete_chat, encode_multipart
+from bench.commands import freeze_argv, moshi_argv, personaplex_argv, qwen_argv, talk_argv
+from bench.s2s_prepare import freeze_python_pins, qwen25_install
+from bench.http_calls import complete_chat, encode_multipart, open_session
 from bench.lowcostgpu import SUGGESTED_GPU, plan_text
 from bench.report import Row, exit_code, run_outcome
 import bench.cpu_prepare as cpu_prepare
@@ -173,6 +178,48 @@ class CatalogTests(unittest.TestCase):
         self.assertNotIn("--cpu-offload", gpu_plex)
         self.assertIn("--input-wav", cpu_plex)
         self.assertNotIn("--moshi-weight", moshi)
+
+    def test_moshi_argv_uses_the_cpu_launcher(self) -> None:
+        wav = Path("child.wav")
+        out = Path("reply.wav")
+        argv = moshi_argv(wav, out, "cpu")
+        launcher = Path(argv[1])
+        self.assertEqual(launcher.name, "moshi_cpu.py")
+        self.assertTrue(launcher.is_file())
+        self.assertNotIn("-m", argv)
+        self.assertNotIn("moshi.run_inference", argv)
+        self.assertEqual(argv[argv.index("--device") + 1], "cpu")
+        self.assertEqual(argv[argv.index("--batch-size") + 1], "1")
+        self.assertEqual(argv[argv.index("--hf-repo") + 1], "kyutai/moshiko-pytorch-bf16")
+        self.assertEqual(argv[-2:], [str(wav), str(out)])
+
+        def fn() -> int:
+            return 1
+
+        self.assertIs(compile_identity(fn), fn)
+        self.assertIs(compile_identity()(fn), fn)
+        self.assertIs(compile_identity(fullgraph=True)(fn), fn)
+        with patch.dict(os.environ, {
+            "BENCH_MOSHI_WEIGHT": "m.safetensors",
+            "BENCH_MIMI_WEIGHT": "mimi.safetensors",
+            "BENCH_MOSHI_TOKENIZER": "tok.model",
+        }):
+            local = moshi_argv(wav, out, "cpu")
+        self.assertNotIn("--hf-repo", local)
+        self.assertEqual(local[local.index("--moshi-weight") + 1], "m.safetensors")
+        self.assertEqual(local[local.index("--mimi-weight") + 1], "mimi.safetensors")
+        self.assertEqual(local[local.index("--tokenizer") + 1], "tok.model")
+        self.assertEqual(Path(local[1]).name, "moshi_cpu.py")
+
+    def test_freeze_and_qwen25_pins_follow_the_interpreter(self) -> None:
+        self.assertEqual(freeze_python_pins((3, 14))[0], "5.16.0")
+        self.assertEqual(freeze_python_pins((3, 14, 2))[0], "5.16.0")
+        self.assertEqual(freeze_python_pins((3, 13, 1)), ("4.45.2", "0.34.4"))
+        marker, packages, index_packages = qwen25_install()
+        self.assertEqual(marker["pillow"], "12.3.0")
+        self.assertEqual(marker["torchvision"], "0.24.0")
+        self.assertIn("Pillow==12.3.0", packages)
+        self.assertEqual(index_packages, ["torchvision==0.24.0"])
 
     def test_personaplex_skip_does_not_fail_the_article(self) -> None:
         catalog = load_catalog()
@@ -361,9 +408,15 @@ class TranscriptTests(unittest.TestCase):
         compile(code, "<snapshot>", "exec")
         self.assertLess(code.index("HF_HUB_DISABLE_XET"), code.index("huggingface_hub"))
         self.assertIn("token=token", code)
+        self.assertIn("if 'gated' not in str(exc).lower()", code)
         with self.assertRaises(_Skip) as caught:
             refuse_gated_hub("python завершился: DOTCASCADE_HF_GATED 403", "nvidia/personaplex-7b-v1")
         self.assertIn("nvidia/personaplex-7b-v1", str(caught.exception))
+        with self.assertRaises(_Skip):
+            refuse_gated_hub(
+                "Cannot access gated repo for url https://huggingface.co/nvidia/personaplex-7b-v1",
+                "nvidia/personaplex-7b-v1",
+            )
         refuse_gated_hub("обычная ошибка сети", "nvidia/personaplex-7b-v1")
 
     def test_transcript_keeps_reference_and_reply(self) -> None:
@@ -538,6 +591,415 @@ class TranscriptTests(unittest.TestCase):
             os.environ.pop("BENCH_PAGE_URL", None)
         else:
             os.environ["BENCH_PAGE_URL"] = previous
+
+
+class QwenChoiceTests(unittest.TestCase):
+    def test_mem_total_selects_14b_8b_or_4b(self) -> None:
+        gib = 1024 ** 3
+        large = cpu_prepare.qwen_choice(40 * gib)
+        self.assertEqual(large["id"], "qwen3-14b")
+        self.assertEqual(large["filename"], "Qwen3-14B-Q4_K_M.gguf")
+        self.assertEqual(large["context"], 8192)
+        self.assertEqual(large["revision"], "530227a7d994db8eca5ab5ced2fb692b614357fd")
+        self.assertEqual(large["bytes"], 9001752960)
+        self.assertEqual(large["sha256"], "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0")
+        medium = cpu_prepare.qwen_choice(40 * gib - 1)
+        self.assertEqual(medium["id"], "qwen3-8b")
+        self.assertEqual(cpu_prepare.qwen_choice(16 * gib)["id"], "qwen3-8b")
+        self.assertEqual(medium["context"], 8192)
+        self.assertEqual(medium["revision"], "7c41481f57cb95916b40956ab2f0b139b296d974")
+        self.assertEqual(medium["bytes"], 5027783488)
+        self.assertEqual(
+            medium["sha256"],
+            "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
+        )
+        self.assertIn(
+            "/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/",
+            str(medium["url"]),
+        )
+        small = cpu_prepare.qwen_choice(16 * gib - 1)
+        self.assertEqual(small["id"], "qwen3-4b")
+        self.assertEqual(small["context"], 4096)
+        self.assertEqual(small["filename"], "Qwen3-4B-Q4_K_M.gguf")
+        self.assertEqual(cpu_prepare.qwen_choice(None)["id"], "qwen3-4b")
+
+    def test_4b_pin_constants_stay(self) -> None:
+        small = cpu_prepare.qwen_choice(None)
+        self.assertEqual(small["revision"], cpu_prepare.QWEN_GGUF_REVISION)
+        self.assertEqual(small["revision"], "a9a60d009fa7ff9606305047c2bf77ac25dbec49")
+        self.assertEqual(small["bytes"], cpu_prepare.QWEN_GGUF_BYTES)
+        self.assertEqual(small["bytes"], 2497280256)
+        self.assertEqual(small["sha256"], cpu_prepare.QWEN_GGUF_SHA256)
+        self.assertEqual(small["sha256"], "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5")
+        self.assertEqual(small["url"], cpu_prepare.QWEN_GGUF_URL)
+        self.assertIn("Qwen/Qwen3-4B-GGUF", str(small["url"]))
+
+    def test_mem_total_bytes_reads_the_host_snapshot_field(self) -> None:
+        with patch.object(cpu_prepare, "host_facts", return_value={"mem_total_kb": 64 * 1024 * 1024}):
+            self.assertEqual(cpu_prepare._mem_total_bytes(), 64 * 1024 ** 3)
+        with patch.object(cpu_prepare, "host_facts", return_value={}):
+            self.assertIsNone(cpu_prepare._mem_total_bytes())
+
+    def test_cpu_article_uses_mem_total_and_vulkan_stays_on_4b(self) -> None:
+        with patch.dict(os.environ, {"BENCH_ACCEL": "cpu"}), \
+                patch.object(cpu_prepare, "_mem_total_bytes", return_value=62 * 1024 ** 3):
+            spec = cpu_prepare._article_qwen_spec()
+        self.assertEqual(spec["id"], "qwen3-14b")
+        self.assertEqual(spec["context"], 8192)
+        with patch.dict(os.environ, {"BENCH_ACCEL": "vulkan"}), \
+                patch.object(cpu_prepare, "_mem_total_bytes", return_value=128 * 1024 ** 3):
+            gpu = cpu_prepare._article_qwen_spec()
+        self.assertEqual(gpu["id"], "qwen3-4b")
+        self.assertEqual(gpu["context"], 2048)
+
+    def test_llama_argv_is_one_slot(self) -> None:
+        argv = cpu_prepare.llama_server_argv(
+            Path("llama-server"),
+            Path("Qwen3-14B-Q4_K_M.gguf"),
+            8092,
+            on_gpu=False,
+            threads=8,
+            context=8192,
+        )
+        self.assertEqual(argv[argv.index("--parallel") + 1], "1")
+        self.assertEqual(argv[argv.index("-c") + 1], "8192")
+        self.assertEqual(argv[argv.index("-ngl") + 1], "0")
+        self.assertEqual(argv[argv.index("-m") + 1], str(Path("Qwen3-14B-Q4_K_M.gguf")))
+
+    def test_start_llama_publishes_the_loaded_id(self) -> None:
+        spec = cpu_prepare.qwen_choice(40 * 1024 ** 3)
+        captured: dict[str, list[str]] = {}
+
+        class Board:
+            def update(self, *args: object) -> None:
+                return
+
+        class FakeStack:
+            def spawn(self, name, argv, log_name, cwd, env):
+                captured["argv"] = argv
+                captured["env_model"] = env.get("DOTCASCADE_TEXT_MODEL", "")
+
+                class Proc:
+                    def poll(self) -> None:
+                        return None
+
+                return Proc()
+
+        previous_model = os.environ.get("DOTCASCADE_TEXT_MODEL")
+        try:
+            with tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(cpu_prepare, "MODELS", Path(tmp)), \
+                    patch.object(cpu_prepare, "_article_qwen_spec", lambda: spec), \
+                    patch.object(cpu_prepare, "_wait_http", lambda *args: None), \
+                    patch.dict(os.environ, {"BENCH_ACCEL": "cpu"}, clear=False):
+                (Path(tmp) / str(spec["filename"])).write_bytes(b"gguf")
+                os.environ.pop("DOTCASCADE_TEXT_MODEL", None)
+                cpu_prepare._start_llama(Board(), FakeStack(), Path("llama-server"), 9, [])
+                self.assertEqual(os.environ.get("DOTCASCADE_TEXT_MODEL"), "qwen3-14b")
+        finally:
+            if previous_model is None:
+                os.environ.pop("DOTCASCADE_TEXT_MODEL", None)
+            else:
+                os.environ["DOTCASCADE_TEXT_MODEL"] = previous_model
+        argv = captured["argv"]
+        self.assertEqual(argv[argv.index("--parallel") + 1], "1")
+        self.assertEqual(argv[argv.index("-c") + 1], "8192")
+        self.assertTrue(str(argv[argv.index("-m") + 1]).endswith("Qwen3-14B-Q4_K_M.gguf"))
+        self.assertEqual(captured["env_model"], "qwen3-14b")
+
+    def test_start_llama_clears_the_id_when_the_file_is_missing(self) -> None:
+        spec = cpu_prepare.qwen_choice(40 * 1024 ** 3)
+
+        class Board:
+            def update(self, *args: object) -> None:
+                return
+
+        notes: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(cpu_prepare, "MODELS", Path(tmp)), \
+                patch.object(cpu_prepare, "_article_qwen_spec", lambda: spec), \
+                patch.dict(os.environ, {"DOTCASCADE_TEXT_MODEL": "qwen3-14b"}):
+            cpu_prepare._start_llama(Board(), cpu_prepare.Stack(), Path("llama"), 9, notes)
+            self.assertNotIn("DOTCASCADE_TEXT_MODEL", os.environ)
+        self.assertTrue(any("Qwen3-14B-Q4_K_M.gguf" in note for note in notes))
+
+    def test_page_env_carries_the_loaded_id(self) -> None:
+        with patch.dict(os.environ, {"DOTCASCADE_TEXT_MODEL": "qwen3-8b"}):
+            env = cpu_prepare._page_env({"speech": 1, "llama": 2, "page": 3})
+        self.assertEqual(env["DOTCASCADE_TEXT_MODEL"], "qwen3-8b")
+        self.assertEqual(env["DOTCASCADE_TEXT_BASE"], "http://127.0.0.1:2/v1")
+
+    def test_ensure_retries_the_hash_of_the_selected_pin(self) -> None:
+        spec = dict(cpu_prepare.qwen_choice(16 * 1024 ** 3))
+        spec["bytes"] = 4
+        calls = {"n": 0}
+
+        def fake_download(url: str, part: Path, expected: int, deadline: float) -> None:
+            calls["n"] += 1
+            self.assertEqual(url, spec["url"])
+            self.assertEqual(expected, 4)
+            part.write_bytes(b"xxxx")
+
+        hashes = iter(["0" * 64, str(spec["sha256"])])
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(cpu_prepare, "MODELS", Path(tmp)), \
+                patch.object(cpu_prepare, "_article_qwen_spec", lambda: spec), \
+                patch.object(cpu_prepare, "_download_until", fake_download), \
+                patch.object(cpu_prepare, "_sha256_file", lambda path: next(hashes)):
+            dest = cpu_prepare._ensure_qwen_gguf()
+            self.assertEqual(calls["n"], 2)
+            self.assertEqual(dest.name, "Qwen3-8B-Q4_K_M.gguf")
+            self.assertEqual(dest.read_bytes(), b"xxxx")
+            self.assertFalse(dest.with_name(dest.name + ".part").exists())
+
+    def test_existing_qwen_with_the_wrong_size_is_not_replaced(self) -> None:
+        spec = cpu_prepare.qwen_choice(None)
+        with tempfile.TemporaryDirectory() as tmp:
+            models = Path(tmp)
+            dest = models / str(spec["filename"])
+            dest.write_bytes(b"keep")
+            with patch.object(cpu_prepare, "MODELS", models), \
+                    patch.object(cpu_prepare, "_article_qwen_spec", lambda: spec), \
+                    patch.object(cpu_prepare, "_download_until") as download:
+                with self.assertRaises(cpu_prepare.PrepareError) as caught:
+                    cpu_prepare._ensure_qwen_gguf()
+            download.assert_not_called()
+            self.assertEqual(dest.read_bytes(), b"keep")
+            self.assertIn("unexpected size", str(caught.exception))
+            self.assertIn("preserved", str(caught.exception))
+
+
+class OpenSessionModelTests(unittest.TestCase):
+    def test_served_id_replaces_the_matrix_qwen(self) -> None:
+        captured: dict[str, object] = {}
+
+        def fake(url: str, payload: dict, timeout: float) -> dict:
+            captured["payload"] = payload
+            return {"session_id": "abc"}
+
+        card = {"name": "Маша", "facts": "Любит кукол.", "gift": "туфельки"}
+        run = {"text_model": "qwen3-4b", "preset": "ded-moroz", "asr": "gigaam:v4_rnnt"}
+        with patch.dict(os.environ, {"DOTCASCADE_TEXT_MODEL": "qwen3-14b"}), \
+                patch("bench.http_calls.request_json", fake):
+            session = open_session("http://127.0.0.1:9", card, run, 1)
+        self.assertEqual(session, "abc")
+        payload = captured["payload"]
+        self.assertIsInstance(payload, dict)
+        assert isinstance(payload, dict)
+        self.assertEqual(payload["text_model"], "qwen3-14b")
+        self.assertEqual(payload["asr"], "gigaam:v4_rnnt")
+
+    def test_matrix_id_is_sent_when_nothing_was_published(self) -> None:
+        captured: dict[str, object] = {}
+
+        def fake(url: str, payload: dict, timeout: float) -> dict:
+            captured["payload"] = payload
+            return {"session_id": "abc"}
+
+        card = {"name": "Маша", "facts": "Любит кукол.", "gift": "туфельки"}
+        env = os.environ.copy()
+        env.pop("DOTCASCADE_TEXT_MODEL", None)
+        with patch.dict(os.environ, env, clear=True), \
+                patch("bench.http_calls.request_json", fake):
+            open_session("http://127.0.0.1:9", card, {"text_model": "qwen3-4b"}, 1)
+        payload = captured["payload"]
+        assert isinstance(payload, dict)
+        self.assertEqual(payload["text_model"], "qwen3-4b")
+
+
+class HistoryAndRssTests(unittest.TestCase):
+    def test_prompt_keeps_the_persona_and_skips_an_empty_answer(self) -> None:
+        card = {"name": "Маша", "facts": "Любит кукол.", "gift": "Барби"}
+        wav = Path("child.wav")
+        out = Path("reply.wav")
+        bare = personaplex_argv(wav, out, Path("reply.json"), card, "cpu")
+        persona = bare[bare.index("--text-prompt") + 1]
+        self.assertIn("Маша", persona)
+        self.assertIn("Барби", persona)
+        self.assertIn("--cpu-offload", bare)
+        self.assertNotIn("Что уже сказано", persona)
+
+        history = [
+            ("Привет, Дед Мороз", "Хо-хо-хо, Маша."),
+            ("Хочу другой подарок", ""),
+        ]
+        argv = personaplex_argv(wav, out, Path("reply.json"), card, "cuda", history=history)
+        prompt = argv[argv.index("--text-prompt") + 1]
+        self.assertIn("Маша", prompt)
+        self.assertIn("Барби", prompt)
+        self.assertLess(prompt.index("Барби"), prompt.index("Что уже сказано"))
+        self.assertIn("Привет, Дед Мороз", prompt)
+        self.assertIn("Хо-хо-хо, Маша.", prompt)
+        self.assertEqual(
+            [line for line in prompt.splitlines() if line.startswith("Дед Мороз:")],
+            ["Дед Мороз: Хо-хо-хо, Маша."],
+        )
+        qwen = qwen_argv(wav, out, card, history=history)
+        system = qwen[qwen.index("--system") + 1]
+        self.assertIn("Барби", system)
+        self.assertIn("Привет, Дед Мороз", system)
+        self.assertNotIn("Дед Мороз: \n", system + "\n")
+        self.assertEqual(
+            [line for line in system.splitlines() if line.startswith("Дед Мороз:")],
+            ["Дед Мороз: Хо-хо-хо, Маша."],
+        )
+
+        logged = personaplex_argv(
+            wav, out, Path("reply.json"), card, "cpu",
+            history=[
+                ("Привет, Дед Мороз", "Хо-хо-хо, Маша."),
+                ("Хочу другой подарок", "[Info] loading weights"),
+            ],
+        )
+        logged_prompt = logged[logged.index("--text-prompt") + 1]
+        self.assertIn("Привет, Дед Мороз", logged_prompt)
+        self.assertNotIn("loading weights", logged_prompt)
+        self.assertNotIn("[Info]", logged_prompt)
+
+        freeze = freeze_argv(Path("freeze-root"), wav, out)
+        moshi = moshi_argv(wav, out, "cpu")
+        self.assertNotIn("--text-prompt", freeze)
+        self.assertNotIn("--system", freeze)
+        self.assertNotIn("--text-prompt", moshi)
+        self.assertNotIn("--system", moshi)
+
+    def test_command_loop_puts_the_earlier_reference_in_the_next_prompt(self) -> None:
+        card = {"name": "Маша", "facts": "Любит кукол.", "gift": "Барби"}
+        seen: list[str] = []
+
+        def argv_for(wav: Path, out: Path, history: list[tuple[str, str]]) -> list[str]:
+            argv = personaplex_argv(wav, out, out.with_suffix(".json"), card, "cpu", history=history)
+            seen.append(argv[argv.index("--text-prompt") + 1])
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"RIFFfake")
+            return [sys.executable, "-c", "pass"]
+
+        def fake_process(argv: list[str], timeout: float, **kwargs: object) -> tuple[int, str, str, float, int | None]:
+            text = "[Info] loading weights" if len(seen) == 1 else "Хо-хо-хо, Маша."
+            return 0, text, "", 0.01, None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = root / "01.wav"
+            second = root / "02.wav"
+            _wav(first)
+            _wav(second)
+            first.with_suffix(".txt").write_text("Привет, Дед Мороз", encoding="utf-8")
+            second.with_suffix(".txt").write_text("Хочу Барби", encoding="utf-8")
+            with patch("bench.runner._run_process", side_effect=fake_process):
+                rows = _command_rows(
+                    "cpu-i5",
+                    {"id": "personaplex", "kind": "personaplex"},
+                    [first, second],
+                    root / "out",
+                    argv_for,
+                    5,
+                    "note",
+                    None,
+                )
+        self.assertEqual([row.status for row in rows], ["ok", "ok"])
+        self.assertIn("Маша", seen[0])
+        self.assertIn("Барби", seen[0])
+        self.assertNotIn("Что уже сказано", seen[0])
+        self.assertIn("Привет, Дед Мороз", seen[1])
+        self.assertNotIn("Хочу Барби", seen[1])
+        self.assertNotIn("loading weights", seen[1])
+        self.assertNotIn("[Info]", seen[1])
+
+    def test_haru_row_rss_comes_from_the_worker_sampler(self) -> None:
+        script = (
+            "import json, sys\n"
+            "def send(obj):\n"
+            "    sys.stdout.buffer.write((json.dumps(obj, ensure_ascii=False) + '\\n').encode('utf-8'))\n"
+            "    sys.stdout.buffer.flush()\n"
+            "send({'type': 'ready'})\n"
+            "spoken = 0\n"
+            "while True:\n"
+            "    raw = sys.stdin.buffer.readline()\n"
+            "    if not raw:\n"
+            "        break\n"
+            "    kind = json.loads(raw.decode('utf-8')).get('type')\n"
+            "    if kind == 'dialogue':\n"
+            "        send({'type': 'chunk', 'pcm': '', 'text': ''})\n"
+            "    elif kind == 'chunk':\n"
+            "        spoken += 1\n"
+            "        text = 'Хо-хо-хо! Здравствуй, Маша!' if spoken <= 2 else ''\n"
+            "        send({'type': 'chunk', 'pcm': '', 'text': text})\n"
+            "    elif kind == 'hang_up':\n"
+            "        send({'type': 'end'})\n"
+            "        break\n"
+            "    else:\n"
+            "        send({'type': 'error', 'error': {'message': 'unexpected'}})\n"
+            "        break\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            worker = root / "worker.py"
+            worker.write_text(script, encoding="utf-8")
+            wav = root / "01.wav"
+            _wav(wav)
+            with patch("bench.runner.haru_worker_argv", return_value=[sys.executable, str(worker)]), \
+                    patch("bench.haru_session.vmhwm_kb", return_value=45678):
+                rows = _haru_rows(
+                    "cpu-i5",
+                    {"id": "haru-q4"},
+                    {"name": "Маша", "facts": "Любит кукол.", "gift": "Барби"},
+                    [wav],
+                    root / "out",
+                    "speech",
+                    "haru-4b:q4_k",
+                    "cpu",
+                    120,
+                    "note",
+                )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].status, "ok")
+        self.assertEqual(rows[0].exit_code, 0)
+        self.assertEqual(rows[0].rss_kb, 45678)
+
+    def test_cascade_rss_uses_llama_and_speech_not_the_page(self) -> None:
+        class Proc:
+            def __init__(self, pid: int) -> None:
+                self.pid = pid
+
+            def poll(self) -> None:
+                return None
+
+        stack = Stack()
+        stack._procs.append(("page", Proc(1)))
+        stack._procs.append(("llama", Proc(2)))
+        stack._procs.append(("speech", Proc(3)))
+        previous = cpu_prepare._ACTIVE_STACK
+        cpu_prepare._ACTIVE_STACK = stack
+
+        def fake_vmhwm(pid: int) -> int | None:
+            return {1: 99999, 2: 15000, 3: 42000}.get(pid)
+
+        try:
+            with tempfile.TemporaryDirectory() as tmp, \
+                    patch("bench.cpu_prepare.vmhwm_kb", side_effect=fake_vmhwm), \
+                    patch("bench.runner.open_session", return_value="session"), \
+                    patch("bench.runner.post_turn", return_value={
+                        "user_text": "алло",
+                        "answer_text": "хо-хо",
+                        "audio_url": "",
+                    }):
+                root = Path(tmp)
+                wav = root / "01.wav"
+                _wav(wav)
+                rows = _cascade(
+                    {"page": "http://127.0.0.1:9", "timeout_s": 5},
+                    {"id": "cascade"},
+                    {"name": "Маша", "facts": "Любит кукол.", "gift": "Барби"},
+                    [wav],
+                    root / "out",
+                    "cpu-i5",
+                )
+        finally:
+            cpu_prepare._ACTIVE_STACK = previous
+        self.assertEqual([row.status for row in rows], ["ok"])
+        self.assertEqual(rows[0].rss_kb, 42000)
+        self.assertIsNone(rows[0].exit_code)
 
 
 if __name__ == "__main__":

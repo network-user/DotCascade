@@ -102,6 +102,30 @@ class ReclaimTests(unittest.TestCase):
             self.assertFalse(sha.exists())
             self.assertEqual(store.paths["leak"], [])
 
+    def test_article_qwen_files_are_not_reclaimed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            models, _venvs, _third, store = _store(Path(tmp))
+            names = (
+                "Qwen3-4B-Q4_K_M.gguf",
+                "Qwen3-8B-Q4_K_M.gguf",
+                "Qwen3-14B-Q4_K_M.gguf",
+            )
+            files = []
+            for name in names:
+                path = models / name
+                path.write_bytes(b"keep")
+                files.append(path)
+            other = models / "personaplex-weights.bin"
+            other.write_bytes(b"drop")
+            store.paths["forced"] = [path.resolve() for path in files]
+            store.paths["forced"].append(other.resolve())
+            store.mark_finished("forced")
+            removed = store.reclaim_until(1, models, lambda _anchor: 0)
+            self.assertEqual(removed, ["forced"])
+            for path in files:
+                self.assertTrue(path.is_file())
+            self.assertFalse(other.exists())
+
     def test_haru_entries_name_one_quant_directory_each(self) -> None:
         self.assertEqual(set(_HARU_FILES), {"haru-f16", "haru-q8", "haru-q6", "haru-q5", "haru-q4"})
         repos = {item[0] for item in _HARU_FILES.values()}

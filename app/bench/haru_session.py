@@ -20,6 +20,8 @@ import wave
 from dataclasses import dataclass
 from pathlib import Path
 
+from bench.measure import vmhwm_kb
+
 RATE = 24000
 FRAME = 3200
 FRAME_S = FRAME / RATE
@@ -298,6 +300,9 @@ class _Worker:
             self.proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             self.proc.kill()
+        self._thread.join(timeout=2)
+        if self.proc.stdout is not None:
+            self.proc.stdout.close()
         self._stderr.close()
 
 
@@ -310,16 +315,33 @@ def run_conversation(
     turns: list[Path],
     out_dir: Path,
     stderr_path: Path,
+    rss_out: list[int] | None = None,
 ) -> list[tuple[Path, Path, str, float]]:
     """Слушает каждую реплику, пишет WAV ответа и возвращает путь, текст и секунды.
 
     Если воркер умирает на середине, HaruPartial несёт уже записанные ходы.
     Сессия, которая 20 секунд бормочет слогами, дальше не кормится.
+    rss_out receives one peak VmHWM of this worker, in KiB. The sample is taken
+    before close, because /proc/<pid> disappears after wait.
     """
     worker = _Worker(argv, stderr_path)
     results: list[tuple[Path, Path, str, float]] = []
     current: Path | None = None
+    peak: int | None = None
+
+    def note() -> None:
+        nonlocal peak
+        if rss_out is None:
+            return
+        try:
+            current_kb = vmhwm_kb(worker.proc.pid)
+        except OSError:
+            return
+        if isinstance(current_kb, int) and (peak is None or current_kb > peak):
+            peak = current_kb
+
     try:
+        note()
         worker.start(READY_TIMEOUT_S)
         reply_frames = max(1, int(REPLY_S / FRAME_S))
         wait_frames = max(1, int(WAIT_S / FRAME_S))
@@ -342,6 +364,7 @@ def run_conversation(
             text_path = out_dir / f"{wav.stem}.txt"
             text_path.write_text(text, encoding="utf-8")
             results.append((wav, dest, text, time.perf_counter() - started))
+            note()
             if hit_cap and speech_quality(text) == "mumble":
                 raise HaruPartial(
                     "модель не замолкает и бормочет вместо фразы; следующие реплики этой сессии не запускались",
@@ -349,6 +372,7 @@ def run_conversation(
                     wav,
                 )
         worker.hang_up()
+        note()
     except HaruPartial:
         raise
     except HaruError as exc:
@@ -359,5 +383,8 @@ def run_conversation(
             failed = turns[0]
         raise HaruPartial(str(exc), results, failed) from exc
     finally:
+        note()
+        if rss_out is not None and peak is not None:
+            rss_out.append(peak)
         worker.close()
     return results

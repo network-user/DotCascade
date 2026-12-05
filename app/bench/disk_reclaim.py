@@ -2,8 +2,8 @@
 
 Списки живут в памяти одного прогона. Удаляется только путь, который ячейка
 сама зарегистрировала и который лежит в models, venvs или third_party.
-Каталог результатов, исходники, Qwen3-4B, Silero, GigaAM, Qwen3-ASR,
-окружение каскада и llama.cpp не регистрируются. Каталог репозитория speech
+Каталог результатов, исходники, Qwen3-4B, Qwen3-8B, Qwen3-14B, Silero, GigaAM,
+Qwen3-ASR, окружение каскада и llama.cpp не регистрируются. Каталог репозитория speech
 (<owner>--<name>) общий для нескольких квантов, поэтому снимается только
 вложенный каталог одного файла.
 """
@@ -22,6 +22,8 @@ WORKING_FREE_BYTES = 8 * GIB
 
 _BLOCKED_FILE_NAMES = frozenset({
     "Qwen3-4B-Q4_K_M.gguf",
+    "Qwen3-8B-Q4_K_M.gguf",
+    "Qwen3-14B-Q4_K_M.gguf",
     "silero_v5_6_ru.pt",
     "silero-v5_6_ru.pt",
 })

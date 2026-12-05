@@ -557,6 +557,18 @@ class CpuDemoTests(unittest.TestCase):
         with patch.dict("os.environ", {"BENCH_TURNS": ""}):
             self.assertEqual(cpu_demo._turns_dir(None), cpu_demo.DEFAULT_TURNS)
 
+    def test_run_json_records_the_loaded_text_model(self) -> None:
+        runs = [
+            {"id": "cascade-gigaam-rnnt-qwen4b-ded", "kind": "cascade", "text_model": "qwen3-4b"},
+            {"id": "haru-q8", "kind": "haru", "model": "haru-4b:q8_0"},
+        ]
+        self.assertEqual(cpu_demo._with_served_text_model(runs), runs)
+        with patch.dict(os.environ, {"DOTCASCADE_TEXT_MODEL": "qwen3-14b"}):
+            adjusted = cpu_demo._with_served_text_model(runs)
+        self.assertEqual(adjusted[0]["text_model"], "qwen3-14b")
+        self.assertEqual(runs[0]["text_model"], "qwen3-4b")
+        self.assertEqual(adjusted[1], runs[1])
+
     def test_status_prints_idle_for_empty_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "status.json"

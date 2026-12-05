@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 
 from bench.catalog import load_catalog
-from bench.measure import vmhwm_kb
+from bench.measure import host_facts, vmhwm_kb
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MODELS = REPO_ROOT / "models"
@@ -32,6 +32,14 @@ QWEN_GGUF_URL = (
 )
 QWEN_GGUF_BYTES = 2497280256
 QWEN_GGUF_SHA256 = "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
+# Hugging Face model API sha for Qwen/Qwen3-8B-GGUF, read 2026-12-05.
+QWEN_8B_REVISION = "7c41481f57cb95916b40956ab2f0b139b296d974"
+QWEN_8B_BYTES = 5027783488
+QWEN_8B_SHA256 = "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"
+QWEN_14B_REVISION = "530227a7d994db8eca5ab5ced2fb692b614357fd"
+QWEN_14B_BYTES = 9001752960
+QWEN_14B_SHA256 = "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0"
+_GIB = 1024 ** 3
 SPEECH_PULL = (
     "haru-4b",
     "haru-4b:q8_0",
@@ -171,6 +179,8 @@ def prepare(board, log_dir: Path | None = None, *, start_servers: bool = True) -
         "BENCH_FREEZE_SKIP_REASON",
     ):
         os.environ.pop(key, None)
+    # The loaded id is published only once llama-server is actually started.
+    os.environ.pop("DOTCASCADE_TEXT_MODEL", None)
     MODELS.mkdir(parents=True, exist_ok=True)
     os.environ["SPEECH_MODEL_DIR"] = str(MODELS)
     stack = Stack()
@@ -424,38 +434,135 @@ def _speech_pull(speech: Path) -> None:
     _check([str(speech), "pull", *names], timeout=7200, env=env)
 
 
+def _qwen_pin(
+    model_id: str,
+    label: str,
+    filename: str,
+    repo: str,
+    revision: str,
+    size: int,
+    digest: str,
+    context: int,
+    url: str,
+) -> dict[str, object]:
+    return {
+        "id": model_id,
+        "label": label,
+        "filename": filename,
+        "repo": repo,
+        "revision": revision,
+        "bytes": size,
+        "sha256": digest,
+        "context": context,
+        "url": url,
+    }
+
+
+def qwen_choice(mem_total: int | None) -> dict[str, object]:
+    """Pick the CPU article GGUF from host MemTotal in bytes.
+
+    40 GiB and above loads 14B, 16 GiB loads 8B, and a smaller host stays on 4B.
+    The context is one llama-server slot: 8192, or 4096 on the small host.
+    """
+    total = 0 if mem_total is None else mem_total
+    if total >= 40 * _GIB:
+        return _qwen_pin(
+            "qwen3-14b",
+            "Qwen3-14B",
+            "Qwen3-14B-Q4_K_M.gguf",
+            "Qwen/Qwen3-14B-GGUF",
+            QWEN_14B_REVISION,
+            QWEN_14B_BYTES,
+            QWEN_14B_SHA256,
+            8192,
+            "https://huggingface.co/Qwen/Qwen3-14B-GGUF/resolve/"
+            f"{QWEN_14B_REVISION}/Qwen3-14B-Q4_K_M.gguf",
+        )
+    if total >= 16 * _GIB:
+        return _qwen_pin(
+            "qwen3-8b",
+            "Qwen3-8B",
+            "Qwen3-8B-Q4_K_M.gguf",
+            "Qwen/Qwen3-8B-GGUF",
+            QWEN_8B_REVISION,
+            QWEN_8B_BYTES,
+            QWEN_8B_SHA256,
+            8192,
+            "https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/"
+            f"{QWEN_8B_REVISION}/Qwen3-8B-Q4_K_M.gguf",
+        )
+    return _qwen_pin(
+        "qwen3-4b",
+        "Qwen3-4B",
+        "Qwen3-4B-Q4_K_M.gguf",
+        "Qwen/Qwen3-4B-GGUF",
+        QWEN_GGUF_REVISION,
+        QWEN_GGUF_BYTES,
+        QWEN_GGUF_SHA256,
+        4096,
+        QWEN_GGUF_URL,
+    )
+
+
+def _mem_total_bytes() -> int | None:
+    """Bytes of MemTotal, the host.json field mem_total_kb. Available RAM is not the limit."""
+    total_kb = host_facts().get("mem_total_kb")
+    if isinstance(total_kb, int) and total_kb > 0:
+        return total_kb * 1024
+    return None
+
+
+def _article_qwen_spec() -> dict[str, object]:
+    """CPU uses MemTotal. Vulkan keeps the 4B file and the context it already used."""
+    if _accel() == "vulkan":
+        spec = qwen_choice(0)
+        spec["context"] = 2048
+        return spec
+    return qwen_choice(_mem_total_bytes())
+
+
 def _ensure_qwen_gguf() -> Path:
-    dest = MODELS / "Qwen3-4B-Q4_K_M.gguf"
+    return _ensure_pinned_gguf(_article_qwen_spec())
+
+
+def _ensure_pinned_gguf(spec: dict[str, object]) -> Path:
+    """Download one pinned GGUF. A file that is already there with another size or hash stays."""
+    filename = str(spec["filename"])
+    label = str(spec["label"])
+    dest = MODELS / filename
+    expected = int(spec["bytes"])
+    digest = str(spec["sha256"])
+    url = str(spec["url"])
     if dest.is_file():
-        if dest.stat().st_size != QWEN_GGUF_BYTES:
+        if dest.stat().st_size != expected:
             raise PrepareError(
-                f"Qwen3-4B artifact already exists with an unexpected size at {dest}; "
+                f"{label} artifact already exists with an unexpected size at {dest}; "
                 "it was preserved and must be inspected manually"
             )
-        if _sha256_file(dest) != QWEN_GGUF_SHA256:
+        if _sha256_file(dest) != digest:
             raise PrepareError(
-                f"Qwen3-4B artifact already exists with an unexpected SHA-256 at {dest}; "
+                f"{label} artifact already exists with an unexpected SHA-256 at {dest}; "
                 "it was preserved and must be inspected manually"
             )
         return dest
     if dest.exists():
         raise PrepareError(
-            f"Qwen3-4B artifact already exists with an unexpected size at {dest}; "
+            f"{label} artifact already exists with an unexpected size at {dest}; "
             "it was preserved and must be inspected manually"
         )
     part = dest.with_name(dest.name + ".part")
     MODELS.mkdir(parents=True, exist_ok=True)
     hash_retry = False
     while True:
-        _download_until(QWEN_GGUF_URL, part, QWEN_GGUF_BYTES, time.monotonic() + 6 * 60 * 60)
-        if _sha256_file(part) == QWEN_GGUF_SHA256:
+        _download_until(url, part, expected, time.monotonic() + 6 * 60 * 60)
+        if _sha256_file(part) == digest:
             part.replace(dest)
             return dest
         part.unlink(missing_ok=True)
         if hash_retry:
-            raise PrepareError(f"Qwen3-4B download at {part} has an unexpected SHA-256")
+            raise PrepareError(f"{label} download at {part} has an unexpected SHA-256")
         hash_retry = True
-        print("cpu-prepare: Qwen3-4B SHA-256 did not match, downloading again", file=sys.stderr)
+        print(f"cpu-prepare: {label} SHA-256 did not match, downloading again", file=sys.stderr)
 
 
 def _download_until(url: str, part: Path, expected: int, deadline: float, attempts: int = 8) -> None:
@@ -825,22 +932,46 @@ def _ensure_llama() -> Path:
     return found
 
 
+def llama_server_argv(
+    llama: Path,
+    gguf: Path,
+    port: int,
+    *,
+    on_gpu: bool,
+    threads: int,
+    context: int,
+) -> list[str]:
+    """llama-server arguments. --parallel 1 keeps the whole context for one conversation.
+
+    Without it llama-server splits -c across slots, so a Ded Moroz turn sees only part of the window.
+    """
+    return [
+        str(llama), "-m", str(gguf),
+        "--host", "127.0.0.1", "--port", str(port),
+        "-ngl", "99" if on_gpu else "0",
+        "-c", str(context), "--parallel", "1",
+        "-t", str(threads), "--reasoning", "off",
+    ]
+
+
 def _start_llama(board, stack: Stack, llama: Path, port: int, notes: list[str]) -> None:
-    gguf = MODELS / "Qwen3-4B-Q4_K_M.gguf"
+    spec = _article_qwen_spec()
+    filename = str(spec["filename"])
+    gguf = MODELS / filename
     if not gguf.is_file():
-        notes.append("llama: нет Qwen3-4B-Q4_K_M.gguf")
+        os.environ.pop("DOTCASCADE_TEXT_MODEL", None)
+        notes.append(f"llama: нет {filename}")
         board.update("llama-serve", "error", notes[-1])
         return
-    threads = str(min(8, os.cpu_count() or 2))
+    os.environ["DOTCASCADE_TEXT_MODEL"] = str(spec["id"])
+    threads = min(8, os.cpu_count() or 2)
     on_gpu = _accel() == "vulkan"
     proc = stack.spawn(
         "llama",
-        [
-            str(llama), "-m", str(gguf),
-            "--host", "127.0.0.1", "--port", str(port),
-            "-ngl", "99" if on_gpu else "0",
-            "-c", "2048", "-t", threads, "--reasoning", "off",
-        ],
+        llama_server_argv(
+            llama, gguf, port,
+            on_gpu=on_gpu, threads=threads, context=int(spec["context"]),
+        ),
         "llama.log",
         REPO_ROOT,
         os.environ.copy(),
@@ -892,7 +1023,8 @@ def _start_speech(board, stack: Stack, speech: Path, port: int, notes: list[str]
     _wait_http(board, "speech-serve", f"http://127.0.0.1:{port}/health", proc, 900, notes)
 
 
-def _start_page(board, stack: Stack, python: Path, ports: dict[str, int], notes: list[str]) -> None:
+def _page_env(ports: dict[str, int]) -> dict[str, str]:
+    """Environment of the page process. resolve_route runs there, not in the bench client."""
     env = os.environ.copy()
     env["DOTCASCADE_NO_OPEN"] = "1"
     env["SPEECH_MODEL_DIR"] = str(MODELS)
@@ -900,7 +1032,17 @@ def _start_page(board, stack: Stack, python: Path, ports: dict[str, int], notes:
     env["DOTCASCADE_UPSTREAM_PORT"] = str(ports["speech"])
     env["DOTCASCADE_SPEECH_BASE"] = f"http://127.0.0.1:{ports['speech']}"
     env["DOTCASCADE_TEXT_BASE"] = f"http://127.0.0.1:{ports['llama']}/v1"
+    # open_session reads the same variable and puts it in the session body.
+    # The page refuses a catalog id whose file llama-server did not load.
+    served = os.environ.get("DOTCASCADE_TEXT_MODEL", "").strip()
+    if served:
+        env["DOTCASCADE_TEXT_MODEL"] = served
     env["PYTHONUNBUFFERED"] = "1"
+    return env
+
+
+def _start_page(board, stack: Stack, python: Path, ports: dict[str, int], notes: list[str]) -> None:
+    env = _page_env(ports)
     proc = stack.spawn("page", [str(python), "-u", "server.py"], "page.log", REPO_ROOT / "app", env)
     _wait_http(board, "page", f"http://127.0.0.1:{ports['page']}/api/presets", proc, 120, notes)
 
@@ -1074,6 +1216,9 @@ def _hub_env() -> dict[str, str]:
 
 def hf_snapshot_code(repo: str, revision: str, root: Path, marker: Path) -> str:
     """Код загрузки одного снимка. 401 и 403 печатают маркер без traceback."""
+    # Some hub builds raise a plain exception whose text says the repo is gated,
+    # instead of GatedRepoError. The marker is repeated at the end because the
+    # prepare log keeps the tail of stderr.
     return (
         "import os\n"
         "import sys\n"
@@ -1086,7 +1231,8 @@ def hf_snapshot_code(repo: str, revision: str, root: Path, marker: Path) -> str:
         "    from huggingface_hub.utils import GatedRepoError, HfHubHTTPError\n"
         "from huggingface_hub import snapshot_download\n"
         "def _gated(exc):\n"
-        "    sys.stderr.write('DOTCASCADE_HF_GATED ' + str(exc).replace('\\n', ' ') + '\\n')\n"
+        "    text = str(exc).replace('\\n', ' ')\n"
+        "    sys.stderr.write('DOTCASCADE_HF_GATED ' + text + ' DOTCASCADE_HF_GATED\\n')\n"
         "    raise SystemExit(1)\n"
         "try:\n"
         f"    snapshot_download(repo_id={repo!r}, revision={revision!r}, "
@@ -1098,6 +1244,10 @@ def hf_snapshot_code(repo: str, revision: str, root: Path, marker: Path) -> str:
         "    if status in (401, 403):\n"
         "        _gated(exc)\n"
         "    raise\n"
+        "except Exception as exc:\n"
+        "    if 'gated' not in str(exc).lower():\n"
+        "        raise\n"
+        "    _gated(exc)\n"
         f"with open({str(marker)!r}, 'w', encoding='utf-8') as handle:\n"
         f"    json.dump({{'repo': {repo!r}, 'revision': {revision!r}}}, handle)\n"
         "    handle.write('\\n')\n"
@@ -1108,6 +1258,8 @@ def hf_snapshot_code(repo: str, revision: str, root: Path, marker: Path) -> str:
 
 def refuse_gated_hub(message: str, repo: str) -> None:
     """Лицензия не принята. Это пропуск ячейки, не падение прогона."""
-    if "DOTCASCADE_HF_GATED" not in message:
+    # The marker is the normal path. A hub message that only says the repo is
+    # gated is the same refusal when that marker was clipped off the front.
+    if "DOTCASCADE_HF_GATED" not in message and "gated repo" not in message.lower():
         return
     raise _Skip(f"Лицензию {repo} нужно принять на Hugging Face. Веса не скачивались.")

@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import array
+import sys
 import unittest
 import wave
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from bench.commands import haru_worker_argv
 from bench.haru_session import (
     Frame,
+    HaruPartial,
     frames_of,
     is_word,
     merge_reply,
     read_wav,
+    run_conversation,
     speech_quality,
     take_reply,
     write_wav,
@@ -92,6 +96,21 @@ class HaruReplyTests(unittest.TestCase):
         self.assertEqual(argv[1], "worker")
         self.assertEqual(argv[argv.index("--language") + 1], "ru")
         self.assertIn("--speak-first=false", argv)
+
+    def test_sampler_peak_is_kept_when_the_worker_dies(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            found: list[int] = []
+            with patch("bench.haru_session.vmhwm_kb", return_value=32100):
+                with self.assertRaises(HaruPartial):
+                    run_conversation(
+                        [sys.executable, "-c", "raise SystemExit(0)"],
+                        [root / "missing.wav"],
+                        root,
+                        root / "worker.stderr.txt",
+                        found,
+                    )
+        self.assertEqual(found, [32100])
 
     def test_written_wav_is_audible_pcm(self) -> None:
         with TemporaryDirectory() as tmp:

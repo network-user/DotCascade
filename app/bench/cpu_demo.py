@@ -628,6 +628,22 @@ def _saved_outcome() -> tuple[str, str]:
         return "error", str(exc)
 
 
+def _with_served_text_model(runs: list[dict]) -> list[dict]:
+    """The matrix still says qwen3-4b. run.json records the GGUF llama-server loaded."""
+    served = os.environ.get("DOTCASCADE_TEXT_MODEL", "").strip()
+    if not served:
+        return runs
+    adjusted: list[dict] = []
+    for run in runs:
+        if run.get("kind") == "cascade" and run.get("text_model"):
+            copied = dict(run)
+            copied["text_model"] = served
+            adjusted.append(copied)
+        else:
+            adjusted.append(run)
+    return adjusted
+
+
 def _write_run_metadata(
     run_id: str,
     started_utc: str,
@@ -674,7 +690,7 @@ def _write_run_metadata(
         "vad_enabled": prepared.vad_enabled if prepared else None,
         "card_path": str(card.resolve()),
         "card_sha256": card_hash,
-        "runs": selected,
+        "runs": _with_served_text_model(selected),
     }
     _write_text(
         OUT_DIR / "run.json",
