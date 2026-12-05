@@ -7,6 +7,7 @@ import contextvars
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -535,9 +536,38 @@ def _sidecar_text(path: Path) -> tuple[str, str]:
     return parsed, raw
 
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+_LOG_TAG = re.compile(r"^\[(info|warn|warning|err|error)\]", re.IGNORECASE)
+
+
+def _drop_runtime_log(text: str) -> str:
+    """Строки загрузки Moshi не являются сказанным текстом."""
+    kept: list[str] = []
+    for line in text.splitlines():
+        plain = _ANSI.sub("", line).strip()
+        if not plain:
+            continue
+        if _LOG_TAG.match(plain):
+            continue
+        if plain.startswith(("Info:", "Warning:", "UserWarning:")) or plain.startswith("warnings.warn"):
+            continue
+        kept.append(plain)
+    return "\n".join(kept).strip()
+
+
+def _failure_text(code: int, stderr: str) -> str:
+    """Хвост stderr и код выхода. Начало лога загрузки причину не содержит."""
+    tail = _stderr_tail(stderr, 700)
+    if tail:
+        return f"{tail}\nКод выхода {code}"
+    return f"Код выхода {code}"
+
+
 def _reply_text(kind: str, stdout: str, text_path: Path, json_path: Path) -> str:
     """Текст ответа. У PersonaPlex файл --output-text важнее stdout."""
     stdout_text = stdout.strip()
+    if kind == "moshi":
+        stdout_text = _drop_runtime_log(stdout_text)
     file_text, _file_raw = _sidecar_text(text_path)
     json_text, json_raw = _sidecar_text(json_path)
     if kind == "personaplex" and json_text:
@@ -638,7 +668,7 @@ def _command_rows(
                 profile_name, run["id"], wav.name, "error",
                 seconds=seconds,
                 answer_text=spoken,
-                error=stderr or f"Код выхода {code}",
+                error=_failure_text(code, stderr),
                 note=note,
                 rss_kb=rss_kb,
                 timing=timing,

@@ -374,6 +374,20 @@ class CpuDemoTests(unittest.TestCase):
         self.assertIn("PersonaPlex будет пропущен", text)
         self.assertIn("язык карточки ru", text)
 
+    def test_cell_notice_keeps_the_end_of_a_traceback(self) -> None:
+        row = {
+            "run": "moshi-file",
+            "turn": "08.wav",
+            "status": "error",
+            "reference_text": "А у Барби пусть будут розовые туфельки.",
+            "answer_text": "",
+            "error": ("Info: starting inference " * 40) + "RuntimeError: out of memory\nКод выхода -9",
+        }
+        text = cpu_demo._cell_notice(row, "moshi-file/08.wav", "error")
+        self.assertIn("RuntimeError: out of memory", text)
+        self.assertIn("Код выхода -9", text)
+        self.assertNotIn("Ответ:", text)
+
     def test_default_lines_use_the_cascade_python(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

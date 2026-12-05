@@ -31,6 +31,9 @@ from bench.cpu_prepare import (
     _check,
     _clip,
     _clone_commit,
+    _hub_env,
+    hf_snapshot_code,
+    refuse_gated_hub,
     _marker_matches,
     _opus_present,
     _pip,
@@ -369,6 +372,12 @@ def _ensure_qwen3_cell(run_id: str) -> None:
     _status(run_id, "running", "скачивание")
     try:
         _ensure_qwen3_omni(spec)
+    except _Skip as exc:
+        reason = _clip(str(exc))
+        os.environ["BENCH_QWEN3_OMNI_SKIP_REASON"] = reason
+        print(f"cpu-prepare: {run_id} skipped: {reason}", file=sys.stderr)
+        _status(run_id, "skipped", reason)
+        return
     except Exception as exc:
         _status(run_id, "error", _clip(str(exc)))
         raise
@@ -422,18 +431,12 @@ def _snapshot(python: Path, repo: str, revision: str, root: Path, required: str)
         return
     root.mkdir(parents=True, exist_ok=True)
     marker = root / ".dotcascade-ready.json"
-    code = (
-        "import json\n"
-        "from huggingface_hub import snapshot_download\n"
-        f"snapshot_download(repo_id={repo!r}, revision={revision!r}, local_dir={str(root)!r})\n"
-        f"with open({str(marker)!r}, 'w', encoding='utf-8') as marker:\n"
-        f"    json.dump({{'repo': {repo!r}, 'revision': {revision!r}}}, marker)\n"
-        "    marker.write('\\n')\n"
-        "    marker.flush()\n"
-        "    import os\n"
-        "    os.fsync(marker.fileno())\n"
-    )
-    _check([str(python), "-c", code], timeout=86400)
+    code = hf_snapshot_code(repo, revision, root, marker)
+    try:
+        _check([str(python), "-c", code], timeout=86400, env=_hub_env())
+    except PrepareError as exc:
+        refuse_gated_hub(str(exc), repo)
+        raise
     if not _weights_ready(root, repo, revision, required):
         raise PrepareError(f"Загрузка {repo} не создала {root / required}")
 

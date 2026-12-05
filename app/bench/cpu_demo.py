@@ -242,6 +242,14 @@ def _clip(text: str, limit: int = 180) -> str:
     return cleaned[:limit] + "..."
 
 
+def _clip_tail(text: str, limit: int = 180) -> str:
+    """Хвост ошибки. Прогресс и лог загрузки стоят впереди, исключение в конце."""
+    cleaned = " ".join(text.replace("\x00", "").split())
+    if len(cleaned) <= limit:
+        return cleaned
+    return "..." + cleaned[-limit:]
+
+
 def _cell_stage(row: object) -> str:
     run = _row_field(row, "run") or "run"
     turn = _row_field(row, "turn")
@@ -266,7 +274,7 @@ def _cell_detail(row: object, token: str) -> str:
         detail = "; ".join(parts) if parts else "ок"
     else:
         error = _row_field(row, "error")
-        detail = _clip(error) if error else status or "нет текста"
+        detail = _clip_tail(error) if error else status or "нет текста"
         if answer:
             detail = f"{detail}; ответ: {answer}"
     return redact(detail, token)
@@ -323,7 +331,7 @@ def _cell_notice(row: object, stage: str, status: str) -> str:
     if answer:
         lines.append(f"Ответ: {answer}")
     if status != "ok":
-        error = _clip(_row_field(row, "error"), 300)
+        error = _clip_tail(_row_field(row, "error"), 300)
         if error:
             lines.append(error)
     return "\n".join(lines)

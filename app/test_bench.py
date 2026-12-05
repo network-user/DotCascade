@@ -20,13 +20,27 @@ from bench.catalog import CPU_ARTICLE_RUNS, GPU_ARTICLE_RUNS, load_catalog, orde
 from bench.cpu_prepare import (
     TORCH_VERSION,
     Stack,
+    _Skip,
     _cascade_fingerprint,
+    _clip,
     _download_until,
     ensure_servers,
     ggml_flags,
+    hf_snapshot_code,
+    refuse_gated_hub,
+    speech_serve_argv,
 )
 from bench.journal import Journal
-from bench.runner import BenchError, _reply_text, _run_process, _torch_device, execute, list_turns, run_cell
+from bench.runner import (
+    BenchError,
+    _failure_text,
+    _reply_text,
+    _run_process,
+    _torch_device,
+    execute,
+    list_turns,
+    run_cell,
+)
 from bench.commands import moshi_argv, personaplex_argv, talk_argv
 from bench.http_calls import complete_chat, encode_multipart
 from bench.lowcostgpu import SUGGESTED_GPU, plan_text
@@ -41,6 +55,22 @@ def _wav(path: Path) -> None:
         handle.setsampwidth(2)
         handle.setframerate(16000)
         handle.writeframes(b"\x00\x00" * 160)
+
+
+class SpeechServeTests(unittest.TestCase):
+    def test_cpu_page_loads_haru_q8_on_eight_threads(self) -> None:
+        argv = speech_serve_argv(Path("speech"), 8091, on_gpu=False, threads=12)
+        self.assertIn("haru-4b:q8_0", argv)
+        self.assertEqual(argv[argv.index("--device") + 1], "cpu")
+        self.assertEqual(argv[argv.index("--threads") + 1], "8")
+        self.assertEqual(argv[argv.index("--talk.language") + 1], "ru")
+        self.assertNotIn("qwen3-tts-1.7b:q6_k", argv)
+
+    def test_gpu_page_does_not_load_haru(self) -> None:
+        argv = speech_serve_argv(Path("speech"), 8091, on_gpu=True, threads=8)
+        self.assertNotIn("haru-4b:q8_0", argv)
+        self.assertIn("qwen3-tts-1.7b:q6_k", argv)
+        self.assertEqual(argv[argv.index("--device") + 1], "gpu")
 
 
 class CatalogTests(unittest.TestCase):
@@ -303,6 +333,32 @@ class TranscriptTests(unittest.TestCase):
             self.assertEqual(spoken, "hello there\nfriend")
             self.assertEqual(_reply_text("haru", "модель сказала", text, payload), "модель сказала")
             self.assertEqual(_reply_text("moshi", "", text, root / "missing.json"), "из файла txt")
+            logs = "\x1b[1;34m[Info]\x1b[0m loading moshi\nInfo: starting inference\nUserWarning: no config\n"
+            self.assertEqual(_reply_text("moshi", logs, text, root / "missing.json"), "из файла txt")
+            self.assertEqual(_reply_text("moshi", logs + "hello child\n", text, root / "missing.json"), "hello child")
+
+    def test_failure_text_keeps_the_traceback_tail(self) -> None:
+        stderr = ("loading mimi\n" * 80) + "RuntimeError: out of memory\n"
+        text = _failure_text(-9, stderr)
+        self.assertIn("RuntimeError: out of memory", text)
+        self.assertTrue(text.endswith("Код выхода -9"))
+        self.assertLess(text.index("RuntimeError: out of memory"), text.index("Код выхода -9"))
+
+    def test_prepare_clip_keeps_the_huggingface_error(self) -> None:
+        noise = "Fetching 16 files: 50% " + ("# " * 300)
+        clipped = _clip(noise + "HfHubHTTPError: 429 Too Many Requests", 80)
+        self.assertIn("HfHubHTTPError: 429", clipped)
+        self.assertNotIn("Fetching 16 files", clipped)
+
+    def test_snapshot_script_disables_xet_and_a_refused_license_skips(self) -> None:
+        code = hf_snapshot_code("nvidia/personaplex-7b-v1", "rev", Path("weights"), Path("marker.json"))
+        compile(code, "<snapshot>", "exec")
+        self.assertLess(code.index("HF_HUB_DISABLE_XET"), code.index("huggingface_hub"))
+        self.assertIn("token=token", code)
+        with self.assertRaises(_Skip) as caught:
+            refuse_gated_hub("python завершился: DOTCASCADE_HF_GATED 403", "nvidia/personaplex-7b-v1")
+        self.assertIn("nvidia/personaplex-7b-v1", str(caught.exception))
+        refuse_gated_hub("обычная ошибка сети", "nvidia/personaplex-7b-v1")
 
     def test_transcript_keeps_reference_and_reply(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

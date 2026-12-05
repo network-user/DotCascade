@@ -767,19 +767,12 @@ def _ensure_qwen3_omni(spec: dict) -> Path:
         os.environ["BENCH_QWEN3_OMNI_MODEL_DIR"] = str(root)
         os.environ["BENCH_PYTHON_QWEN3_OMNI"] = str(python)
         return root
-    code = (
-        "import json\n"
-        "from huggingface_hub import snapshot_download\n"
-        f"snapshot_download(repo_id={spec['model_repo']!r}, "
-        f"revision={spec['revision']!r}, local_dir={str(root)!r})\n"
-        f"with open({str(root / '.dotcascade-ready.json')!r}, 'w', encoding='utf-8') as marker:\n"
-        f"    json.dump({{'repo': {spec['model_repo']!r}, 'revision': {spec['revision']!r}}}, marker)\n"
-        "    marker.write('\\n')\n"
-        "    marker.flush()\n"
-        "    import os\n"
-        "    os.fsync(marker.fileno())\n"
-    )
-    _check([str(python), "-c", code], timeout=86400, cwd=REPO_ROOT)
+    code = hf_snapshot_code(spec["model_repo"], spec["revision"], root, root / ".dotcascade-ready.json")
+    try:
+        _check([str(python), "-c", code], timeout=86400, cwd=REPO_ROOT, env=_hub_env())
+    except PrepareError as exc:
+        refuse_gated_hub(str(exc), spec["model_repo"])
+        raise
     if not (root / "config.json").is_file():
         raise PrepareError(f"Загрузка Qwen3-Omni не создала {root / 'config.json'}")
     if not _qwen3_omni_ready(spec):
@@ -832,24 +825,47 @@ def _start_llama(board, stack: Stack, llama: Path, port: int, notes: list[str]) 
     _wait_http(board, "llama-serve", f"http://127.0.0.1:{port}/health", proc, 600 if on_gpu else 300, notes)
 
 
+def speech_serve_argv(speech: Path, port: int, *, on_gpu: bool, threads: int) -> list[str]:
+    """Аргументы speech serve для страницы.
+
+    На CPU рядом с распознаванием держится Haru-4B Q8_0: файл 6.62 ГБ, пик с кэшем
+    на час около 6.9 ГБ, в 64 ГБ это помещается. Потоков не больше 8: дальше один
+    поток генерации почти не быстрее. Прогрев выключен, чтобы статья не ждала
+    первый кадр до ячеек; его оплачивает первый разговор.
+    """
+    if on_gpu:
+        # На GPU сервер держит и синтез: каскад с голосом Qwen иначе нечем озвучить.
+        models = ["qwen3-tts-1.7b:q6_k", "qwen3-asr-0.6b", "silero-vad"]
+        device = ["--device", "gpu"]
+    else:
+        models = ["haru-4b:q8_0", "qwen3-asr-0.6b", "silero-vad"]
+        device = [
+            "--device", "cpu",
+            "--threads", str(max(1, min(8, threads))),
+            "--talk.language", "ru",
+            "--talk.max-seconds", "600",
+            "--no-warmup",
+        ]
+    return [
+        str(speech), "serve", *models,
+        *device,
+        "--host", "127.0.0.1", "--port", str(port),
+    ]
+
+
 def _start_speech(board, stack: Stack, speech: Path, port: int, notes: list[str]) -> None:
     env = os.environ.copy()
     env["SPEECH_MODEL_DIR"] = str(MODELS)
     on_gpu = _accel() == "vulkan"
-    # На GPU сервер держит и синтез: каскад с голосом Qwen иначе нечем озвучить.
-    models = ["qwen3-tts-1.7b:q6_k", "qwen3-asr-0.6b", "silero-vad"] if on_gpu else ["qwen3-asr-0.6b"]
+    threads = min(8, os.cpu_count() or 2)
     proc = stack.spawn(
         "speech",
-        [
-            str(speech), "serve", *models,
-            "--device", "gpu" if on_gpu else "cpu",
-            "--host", "127.0.0.1", "--port", str(port),
-        ],
+        speech_serve_argv(speech, port, on_gpu=on_gpu, threads=threads),
         "speech.log",
         REPO_ROOT,
         env,
     )
-    _wait_http(board, "speech-serve", f"http://127.0.0.1:{port}/health", proc, 900 if on_gpu else 600, notes)
+    _wait_http(board, "speech-serve", f"http://127.0.0.1:{port}/health", proc, 900, notes)
 
 
 def _start_page(board, stack: Stack, python: Path, ports: dict[str, int], notes: list[str]) -> None:
@@ -1018,7 +1034,56 @@ def _check(argv: list[str], timeout: float, env: dict[str, str] | None = None, c
 
 
 def _clip(text: str, limit: int = 400) -> str:
+    """Оставляет хвост. У traceback и прогресса huggingface причина в конце, не в начале."""
     cleaned = " ".join(text.replace("\x00", "").split())
     if len(cleaned) <= limit:
         return cleaned
-    return cleaned[:limit] + "..."
+    return "..." + cleaned[-limit:]
+
+
+def _hub_env() -> dict[str, str]:
+    """Xet выключен до старта интерпретатора: huggingface_hub читает флаг при импорте."""
+    env = os.environ.copy()
+    env["HF_HUB_DISABLE_XET"] = "1"
+    return env
+
+
+def hf_snapshot_code(repo: str, revision: str, root: Path, marker: Path) -> str:
+    """Код загрузки одного снимка. 401 и 403 печатают маркер без traceback."""
+    return (
+        "import os\n"
+        "import sys\n"
+        "os.environ['HF_HUB_DISABLE_XET'] = '1'\n"
+        "import json\n"
+        "token = os.environ.get('HF_TOKEN') or None\n"
+        "try:\n"
+        "    from huggingface_hub.errors import GatedRepoError, HfHubHTTPError\n"
+        "except ImportError:\n"
+        "    from huggingface_hub.utils import GatedRepoError, HfHubHTTPError\n"
+        "from huggingface_hub import snapshot_download\n"
+        "def _gated(exc):\n"
+        "    sys.stderr.write('DOTCASCADE_HF_GATED ' + str(exc).replace('\\n', ' ') + '\\n')\n"
+        "    raise SystemExit(1)\n"
+        "try:\n"
+        f"    snapshot_download(repo_id={repo!r}, revision={revision!r}, "
+        f"local_dir={str(root)!r}, token=token)\n"
+        "except GatedRepoError as exc:\n"
+        "    _gated(exc)\n"
+        "except HfHubHTTPError as exc:\n"
+        "    status = getattr(getattr(exc, 'response', None), 'status_code', None)\n"
+        "    if status in (401, 403):\n"
+        "        _gated(exc)\n"
+        "    raise\n"
+        f"with open({str(marker)!r}, 'w', encoding='utf-8') as handle:\n"
+        f"    json.dump({{'repo': {repo!r}, 'revision': {revision!r}}}, handle)\n"
+        "    handle.write('\\n')\n"
+        "    handle.flush()\n"
+        "    os.fsync(handle.fileno())\n"
+    )
+
+
+def refuse_gated_hub(message: str, repo: str) -> None:
+    """Лицензия не принята. Это пропуск ячейки, не падение прогона."""
+    if "DOTCASCADE_HF_GATED" not in message:
+        return
+    raise _Skip(f"Лицензию {repo} нужно принять на Hugging Face. Веса не скачивались.")
