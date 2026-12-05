@@ -41,7 +41,9 @@ QWEN_14B_BYTES = 9001752960
 QWEN_14B_SHA256 = "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0"
 _GIB = 1024 ** 3
 SPEECH_PULL = (
+    "haru-4b",
     "haru-4b:q8_0",
+    "haru-4b:q4_k",
     "qwen3-tts-1.7b:q6_k",
     "qwen3-asr-0.6b",
     "silero-vad",
