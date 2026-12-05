@@ -24,12 +24,13 @@ from llm_client import _polish_spoken
 from bench.catalog import CatalogError, load_catalog, order_runs, runs_for
 from bench.commands import (
     freeze_argv,
+    haru_worker_argv,
     moshi_argv,
     personaplex_argv,
     python_bin,
     qwen_argv,
-    talk_argv,
 )
+from bench.haru_session import HaruError, run_conversation
 from bench.measure import model_phase_times, timing_lines, vmhwm_kb
 from bench.http_calls import (
     CallError,
@@ -655,6 +656,73 @@ def _command_rows(
     return rows
 
 
+def _haru_groups(turns: list[Path]) -> list[list[Path]]:
+    """Реплики одного conversation_id остаются в одном процессе. Чужой id начинает новый."""
+    meta = _ACTIVE_TURN_METADATA.get()
+    groups: list[list[Path]] = []
+    current_id = None
+    for wav in turns:
+        conv = str(meta.get(wav.name, {}).get("conversation_id") or "")
+        if not groups or conv != current_id:
+            groups.append([])
+            current_id = conv
+        groups[-1].append(wav)
+    return groups
+
+
+def _haru_rows(
+    profile_name: str,
+    run: dict,
+    card: dict,
+    turns: list[Path],
+    out_dir: Path,
+    speech: str,
+    model: str,
+    device: str,
+    max_seconds: int,
+    note: str,
+) -> list[Row]:
+    rows: list[Row] = []
+    audio_dir = out_dir / "audio" / run["id"]
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    argv = haru_worker_argv(speech, model, card, device, max_seconds)
+    for group in _haru_groups(turns):
+        stderr_path = audio_dir / f"{group[0].stem}.worker.stderr.txt"
+        started_utc = _utc_now()
+        try:
+            produced = run_conversation(argv, group, audio_dir, stderr_path)
+        except (HaruError, OSError) as exc:
+            for wav in group:
+                source = wav.with_suffix(".txt")
+                try:
+                    reference = source.read_text(encoding="utf-8").strip() if source.is_file() else ""
+                except OSError:
+                    reference = ""
+                _emit(rows, _row(
+                    profile_name, run["id"], wav.name, "error",
+                    error=str(exc), note=note, input_file=wav, reference_text=reference,
+                    started_utc=started_utc, exit_code=1, error_type="ProcessError",
+                    stderr_log=str(stderr_path),
+                ))
+            continue
+        by_name = {wav: (dest, text, seconds) for wav, dest, text, seconds in produced}
+        for wav in group:
+            dest, text, seconds = by_name[wav]
+            source = wav.with_suffix(".txt")
+            try:
+                reference = source.read_text(encoding="utf-8").strip() if source.is_file() else ""
+            except OSError:
+                reference = ""
+            _emit(rows, _row(
+                profile_name, run["id"], wav.name, "ok",
+                seconds=seconds, answer_text=text, audio=str(dest), note=note,
+                input_file=wav, reference_text=reference, started_utc=started_utc,
+                exit_code=0, stdout_log=str(dest.with_suffix(".txt")),
+                stderr_log=str(stderr_path),
+            ))
+    return rows
+
+
 def _remote_text(profile_name: str, run: dict, card: dict, turns: list[Path]) -> list[Row]:
     """Текст на чужом OpenAI-совместимом URL. Файл токена приложения не читается."""
     base = os.environ.get("BENCH_LLM_BASE", "").strip()
@@ -943,15 +1011,13 @@ def run_cell(profile_name: str, profile: dict, run: dict, card: dict, turns: lis
         )]
     if kind == "haru":
         speech = _speech_bin()
-        note = "Каждый WAV для Haru - отдельный разговор, предыдущие реплики не переносятся."
+        note = "Один разговор на беседу: реплика ребёнка, затем тишина, пока Haru не договорит, и только потом следующая реплика."
         if not speech.is_file():
             return [_row(profile_name, run["id"], "-", "unavailable", error=f"Нет бинарника speech: {speech}", note=note)]
         model = str(run["model"])
-        max_seconds = int(run.get("max_seconds") or 120)
-        return _command_rows(
-            profile_name, run, turns, out_dir,
-            lambda wav, out: talk_argv(str(speech), model, wav, out, card, device, max_seconds),
-            timeout, note, None,
+        max_seconds = max(int(run.get("max_seconds") or 120), 600)
+        return _haru_rows(
+            profile_name, run, card, turns, out_dir, str(speech), model, device, max_seconds, note,
         )
     if kind == "personaplex":
         note = "PersonaPlex говорит по-английски. Русский промпт проверяет модель, а не обещает русский ответ. Весь WAV считается речью ребёнка."

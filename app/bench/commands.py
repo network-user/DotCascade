@@ -69,6 +69,41 @@ def talk_argv(
     ]
 
 
+def haru_worker_argv(
+    speech: str,
+    model: str,
+    card: dict,
+    device: str,
+    max_seconds: int,
+) -> list[str]:
+    """Один воркер на весь разговор. Язык карточки обязателен, как и у speech talk."""
+    language = str(card.get("language") or "ru").strip() or "ru"
+    return [
+        speech,
+        "worker",
+        model,
+        "--device",
+        device,
+        "--language",
+        language,
+        "--max-seconds",
+        str(max_seconds),
+        "--persona",
+        ded_persona(card),
+        "--name",
+        "Дед Мороз",
+        "--gender",
+        "male",
+        "--other-name",
+        card["name"].strip(),
+        "--relationship",
+        "Добрый волшебный друг ребёнка",
+        "--situation",
+        "Тёплый новогодний звонок с ребёнком.",
+        "--speak-first=false",
+    ]
+
+
 def personaplex_argv(wav: Path, out_wav: Path, out_text: Path, card: dict, device: str) -> list[str]:
     """Офлайн PersonaPlex: весь WAV считается речью пользователя.
 

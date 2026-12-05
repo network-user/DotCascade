@@ -68,6 +68,17 @@ _CPU_TORCH = {
     "torchaudio": TORCHAUDIO_VERSION,
     "torch_index": TORCH_CPU_INDEX,
 }
+# Официальные пины PersonaPlex и Moshi не имеют колёс CPython 3.14: torch ниже 2.5,
+# numpy ниже 2.2 или 2.3. На 3.14 пакет ставится без зависимостей, а эти версии ставятся отдельно.
+_PY314_S2S = [
+    "numpy==2.3.2",
+    "safetensors==0.5.3",
+    "einops==0.7",
+    "sentencepiece==0.2.1",
+    "sounddevice==0.5.0",
+    "sphn==0.2.1",
+    "aiohttp==3.13.5",
+]
 
 
 def ensure_run(run: dict) -> None:
@@ -108,6 +119,7 @@ def ensure_personaplex() -> Path:
         {**_CPU_TORCH, **_HUB, "source": PERSONAPLEX_COMMIT},
         ["accelerate==1.10.1", "huggingface_hub==0.34.4"],
         source / "moshi",
+        _PY314_S2S,
     )
     register("personaplex", [python.parent.parent])
     _snapshot(python, PERSONAPLEX_REPO, PERSONAPLEX_REVISION, weights, "model.safetensors")
@@ -136,6 +148,7 @@ def ensure_moshi() -> Path:
         {**_CPU_TORCH, **_HUB, "source": MOSHI_COMMIT},
         ["huggingface_hub==0.34.4"],
         source / "moshi",
+        [*_PY314_S2S, "bitsandbytes==0.49.2", "tqdm==4.67.1"],
     )
     register("moshi-file", [python.parent.parent])
     _snapshot(python, MOSHI_REPO, MOSHI_REVISION, weights, "model.safetensors")
@@ -230,12 +243,20 @@ def _active_torch_index() -> str:
     return os.environ.get("BENCH_TORCH_INDEX", "").strip() or TORCH_CPU_INDEX
 
 
-def _cpu_venv(name: str, marker: dict[str, str], packages: list[str], local_package: Path | None) -> Path:
+def _cpu_venv(
+    name: str,
+    marker: dict[str, str],
+    packages: list[str],
+    local_package: Path | None,
+    py314_compat: list[str] | None = None,
+) -> Path:
     python = _venv_python(VENVS / name)
     path = _venv_marker(python)
     marker = dict(marker)
     index = _active_torch_index()
     marker["torch_index"] = index
+    if local_package is not None and sys.version_info >= (3, 14) and py314_compat:
+        marker["py314_compat"] = " ".join(py314_compat)
     if _marker_matches(path, marker):
         _snapshot_python_packages(name, python)
         return python
@@ -255,7 +276,12 @@ def _cpu_venv(name: str, marker: dict[str, str], packages: list[str], local_pack
         _pip(python, ["install", *packages], timeout=3600)
     if local_package is not None:
         # Чужой пакет может заменить уже поставленное колесо torch.
-        _pip(python, ["install", str(local_package)], timeout=3600)
+        # На 3.14 его собственные пины не резолвятся, поэтому зависимости не ставятся вместе с ним.
+        if sys.version_info >= (3, 14) and py314_compat:
+            _pip(python, ["install", "--no-deps", str(local_package)], timeout=3600)
+            _pip(python, ["install", *py314_compat], timeout=3600)
+        else:
+            _pip(python, ["install", str(local_package)], timeout=3600)
         _pip(
             python,
             [
