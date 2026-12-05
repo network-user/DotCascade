@@ -32,7 +32,7 @@ Input audio is copied into a unique run folder and normalized to mono 24 kHz PCM
 
 ## CPU runs
 
-The host for this run is a Timeweb Moscow AMD Ryzen 9 7950X class machine: 8 cores, 64 GB RAM, 200 GB NVMe, Ubuntu 22.04 or 24.04, no GPU. The matrix profile id stays `cpu-i5`. Qwen3-Omni is not run on it. The command, from the repository root inside tmux, is `bash scripts/cpu-demo.sh`.
+The host that was available is a Timeweb Moscow AMD EPYC-Rome VM: 8 cores, 62 GiB RAM, 193 GB disk, Ubuntu 26.04, no GPU. The matrix profile id stays `cpu-i5`. Qwen3-Omni is not run on it. The command, from the repository root inside tmux, is `bash scripts/cpu-demo.sh`.
 
 One command starts the CPU stack, prepares inputs, runs every eligible article cell and writes a unique output folder at `out/bench/runs/<run_id>/`:
 
